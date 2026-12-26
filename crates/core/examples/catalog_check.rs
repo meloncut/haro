@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use std::path::Path;
-use wecom_core::{Store, TrustTier, catalog::CatalogQuery};
+use haro_core::{Store, TrustTier, catalog::CatalogQuery};
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let path = Path::new(args.get(1).expect("请传入用于演练的数据库副本"));

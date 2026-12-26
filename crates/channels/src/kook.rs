@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{info, warn};
-use wecom_core::{BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage};
+use haro_core::{BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage};
 
 pub const DEFAULT_KOOK_API_BASE: &str = "https://www.kookapp.cn/api/v3";
 /// KOOK KMarkdown 单条消息上限约 5000 字符，预留余量在 4500 字符安全分段。

@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use wecom_server::{AppState, build_router};
+use haro_server::{AppState, build_router};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

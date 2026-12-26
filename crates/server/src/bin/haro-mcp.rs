@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::SystemTime;
-use wecom_core::mcp_schema::{endpoint_for, tools_schema};
+use haro_core::mcp_schema::{endpoint_for, tools_schema};
 
 fn hub_base_url() -> String {
     std::env::var("WECOM_HUB_URL")
@@ -23,13 +23,13 @@ fn resolve_mcp_socket_path_in(
     if let Some(trimmed) = explicit_sock.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(trimmed);
     }
-    wecom_core::resolve_runtime_paths_in(home, vault_env_override).mcp_socket_path()
+    haro_core::resolve_runtime_paths_in(home, vault_env_override).mcp_socket_path()
 }
 
 fn default_mcp_socket_path() -> PathBuf {
     let explicit = std::env::var("WECOM_HUB_MCP_SOCK").ok();
-    let home = wecom_core::host_home_dir();
-    let vault_env = wecom_core::VAULT_ENV_KEYS
+    let home = haro_core::host_home_dir();
+    let vault_env = haro_core::VAULT_ENV_KEYS
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
     resolve_mcp_socket_path_in(explicit.as_deref(), home.as_deref(), vault_env.as_deref())
@@ -37,11 +37,11 @@ fn default_mcp_socket_path() -> PathBuf {
 
 #[cfg(windows)]
 fn default_mcp_windows_bridge_path() -> PathBuf {
-    let home = wecom_core::host_home_dir();
-    let vault_env = wecom_core::VAULT_ENV_KEYS
+    let home = haro_core::host_home_dir();
+    let vault_env = haro_core::VAULT_ENV_KEYS
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
-    wecom_core::resolve_runtime_paths_in(home.as_deref(), vault_env.as_deref())
+    haro_core::resolve_runtime_paths_in(home.as_deref(), vault_env.as_deref())
         .mcp_windows_bridge_path()
 }
 
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(legacy, home.join(".wecom-digital-employee-rs/haro-mcp.sock"));
 
         let vault_root = home.join("haro");
-        let vault = wecom_core::VaultPaths::from_root(&vault_root);
+        let vault = haro_core::VaultPaths::from_root(&vault_root);
         vault.ensure_layout().unwrap();
         let vault_sock = resolve_mcp_socket_path_in(None, Some(&home), None);
         assert_eq!(vault_sock, vault_root.join("cache/haro-mcp.sock"));

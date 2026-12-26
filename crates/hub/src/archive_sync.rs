@@ -10,8 +10,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use wecom_core::{EventBus, HarnessKind, Store};
-use wecom_harness::HarnessRegistry;
+use haro_core::{EventBus, HarnessKind, Store};
+use haro_harness::HarnessRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WatchSignal {
@@ -619,7 +619,7 @@ mod native_watch {
         std::thread::Builder::new()
             .name("haro-archive-fsevents".into())
             .spawn(move || {
-                let home = wecom_core::host_home_dir().unwrap_or_default();
+                let home = haro_core::host_home_dir().unwrap_or_default();
                 let agy_dir = std::env::var_os("ANTIGRAVITY_APP_DATA_DIR")
                     .filter(|v| !v.is_empty())
                     .map(PathBuf::from)
@@ -737,7 +737,7 @@ mod native_watch {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use wecom_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
+    use haro_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
     struct Client {
         archived: Arc<AtomicBool>,
         seen: Arc<tokio::sync::Notify>,
@@ -747,7 +747,7 @@ mod tests {
         fn kind(&self) -> HarnessKind {
             HarnessKind::Codex
         }
-        async fn probe(&self) -> wecom_core::HarnessInfo {
+        async fn probe(&self) -> haro_core::HarnessInfo {
             unreachable!()
         }
         async fn run_turn(&self, _: TurnRequest, _: TurnHooks) -> anyhow::Result<TurnResult> {
@@ -783,7 +783,7 @@ mod tests {
             None,
             Some("codex:019af580-3324-7b6a-9da9-e48a0c319126"),
         );
-        let memory = Arc::new(wecom_core::MemoryStore::new(
+        let memory = Arc::new(haro_core::MemoryStore::new(
             root.join("MEMORY.md"),
             root.join("skills"),
         ));
@@ -823,7 +823,7 @@ mod tests {
             fn kind(&self) -> HarnessKind {
                 HarnessKind::Antigravity
             }
-            async fn probe(&self) -> wecom_core::HarnessInfo {
+            async fn probe(&self) -> haro_core::HarnessInfo {
                 unreachable!()
             }
             async fn run_turn(&self, _: TurnRequest, _: TurnHooks) -> anyhow::Result<TurnResult> {
@@ -868,10 +868,10 @@ mod tests {
         store
             .ensure_session(
                 "dm:owner",
-                wecom_core::ChatType::Dm,
+                haro_core::ChatType::Dm,
                 "owner",
                 "主人",
-                wecom_core::TrustTier::Owner,
+                haro_core::TrustTier::Owner,
             )
             .unwrap();
         store.update_session(
@@ -903,7 +903,7 @@ mod tests {
         }
         store.catalog_register_sessions().unwrap();
 
-        let memory = Arc::new(wecom_core::MemoryStore::new(
+        let memory = Arc::new(haro_core::MemoryStore::new(
             root.join("MEMORY.md"),
             root.join("skills"),
         ));
@@ -1048,7 +1048,7 @@ mod tests {
             fn kind(&self) -> HarnessKind {
                 HarnessKind::Codex
             }
-            async fn probe(&self) -> wecom_core::HarnessInfo {
+            async fn probe(&self) -> haro_core::HarnessInfo {
                 unreachable!()
             }
             async fn run_turn(&self, _: TurnRequest, _: TurnHooks) -> anyhow::Result<TurnResult> {
@@ -1093,7 +1093,7 @@ mod tests {
             (active_sid.to_string(), false),
             (old_archived_sid.to_string(), true),
         ])));
-        let memory = Arc::new(wecom_core::MemoryStore::new(
+        let memory = Arc::new(haro_core::MemoryStore::new(
             root.join("MEMORY.md"),
             root.join("skills"),
         ));

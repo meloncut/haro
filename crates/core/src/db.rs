@@ -716,10 +716,10 @@ impl Store {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
 
-        // 先清理由旧版联调误写入的 wecom_channel 脏联系人记录（手工 manual 备注除外）
+        // 先清理由旧版联调误写入的 haro_channels 脏联系人记录（手工 manual 备注除外）
         tx.execute(
             "DELETE FROM contacts
-             WHERE source = 'wecom_channel'
+             WHERE source = 'haro_channels'
                AND (contact_id LIKE 'sim_%' OR real_name IN ('本地测试', '本地测试窗口'))",
             [],
         )?;

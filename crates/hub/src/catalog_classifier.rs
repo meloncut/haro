@@ -11,7 +11,7 @@ use tokio::sync::Semaphore;
 use tracing::{info, warn};
 use uuid::Uuid;
 use crate::evolution::spawn_stdout_drain_bounded;
-use wecom_harness::{claude_binary_path, codex_binary_path, spawn_stderr_drain_bounded};
+use haro_harness::{claude_binary_path, codex_binary_path, spawn_stderr_drain_bounded};
 
 const CLASSIFY_SCHEMA_JSON: &str = r#"{
   "type": "object",
@@ -170,7 +170,7 @@ impl LocalCliCatalogClassifier {
             })
             .unwrap_or_default();
 
-        let clean_obj = wecom_core::catalog::extract_clean_task_objective(&req.prompt);
+        let clean_obj = haro_core::catalog::extract_clean_task_objective(&req.prompt);
         let objective_source = if clean_obj.trim().is_empty() {
             req.prompt.as_str()
         } else {

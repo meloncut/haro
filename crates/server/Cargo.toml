@@ -1,5 +1,5 @@
 [package]
-name = "wecom-server"
+name = "haro-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,10 +17,10 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
-wecom-channel.workspace = true
-wecom-core.workspace = true
-wecom-harness.workspace = true
-wecom-hub.workspace = true
+haro-channels.workspace = true
+haro-core.workspace = true
+haro-harness.workspace = true
+haro-hub.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

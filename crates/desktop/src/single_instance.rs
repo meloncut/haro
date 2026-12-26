@@ -50,7 +50,7 @@ pub fn lock_and_socket_paths(runtime_dir: &Path) -> (PathBuf, PathBuf) {
     {
         (
             runtime_dir.join(LOCK_FILE_NAME),
-            wecom_core::effective_unix_socket_path(runtime_dir, SOCK_FILE_NAME),
+            haro_core::effective_unix_socket_path(runtime_dir, SOCK_FILE_NAME),
         )
     }
     #[cfg(not(unix))]
@@ -644,7 +644,7 @@ mod imp {
 
                 remove_file_if_exists(sock_path);
                 let endpoint_body = format!("{ipc_port}\n{secret}\n");
-                wecom_core::write_atomic_file(sock_path, endpoint_body.as_bytes(), true)
+                haro_core::write_atomic_file(sock_path, endpoint_body.as_bytes(), true)
                     .with_context(|| format!("写入单实例激活端点失败: {}", sock_path.display()))?;
 
                 let shutdown = Arc::new(AtomicBool::new(false));

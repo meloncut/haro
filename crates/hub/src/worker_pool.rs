@@ -4,8 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
-use wecom_core::{task_status_zh, AppSettings, EventBus, HarnessKind, MemoryStore, Store, Task, TrustTier};
-use wecom_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
+use haro_core::{task_status_zh, AppSettings, EventBus, HarnessKind, MemoryStore, Store, Task, TrustTier};
+use haro_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
 
 pub fn default_hub_repo_root() -> PathBuf {
     if let Ok(raw) = std::env::var("WECOM_HUB_REPO_ROOT") {
@@ -25,11 +25,11 @@ pub fn resolve_task_worker_model_and_effort(
     task: &Task,
     settings: &AppSettings,
 ) -> (Option<String>, Option<String>) {
-    let model = wecom_core::sanitize_model_or_effort_for_cli(task.worker_model.as_deref()).or_else(
+    let model = haro_core::sanitize_model_or_effort_for_cli(task.worker_model.as_deref()).or_else(
         || {
             if task.worker_engine == HarnessKind::Antigravity {
                 if settings.bots.is_empty() {
-                    wecom_core::sanitize_model_or_effort_for_cli(Some(
+                    haro_core::sanitize_model_or_effort_for_cli(Some(
                         settings.antigravity_worker_model.as_str(),
                     ))
                     .or_else(|| Some("pro".into()))
@@ -42,7 +42,7 @@ pub fn resolve_task_worker_model_and_effort(
         },
     );
     let effort =
-        wecom_core::sanitize_model_or_effort_for_cli(task.worker_reasoning_effort.as_deref());
+        haro_core::sanitize_model_or_effort_for_cli(task.worker_reasoning_effort.as_deref());
     (model, effort)
 }
 
@@ -886,7 +886,7 @@ impl WorkerPool {
         self.build_worker_prompt_inner(task, current_prompt, is_resume, None, true, None, None)
     }
 
-    fn worker_permission(&self, task: &Task, cfg: &AppSettings) -> Option<wecom_core::EffectivePermission> {
+    fn worker_permission(&self, task: &Task, cfg: &AppSettings) -> Option<haro_core::EffectivePermission> {
         if task.created_by_session.trim().is_empty() {
             return None;
         }
@@ -898,7 +898,7 @@ impl WorkerPool {
             .as_ref()
             .and_then(|m| m.lock().unwrap().get(&task.task_id).cloned())
             .or_else(|| {
-                wecom_core::desktop_dm_bot_id(&src_sess.session_key).map(str::to_string)
+                haro_core::desktop_dm_bot_id(&src_sess.session_key).map(str::to_string)
             })
             .or_else(|| self.store.latest_session_bot_id(&src_sess.session_key));
         let bot = origin_bot_id
@@ -908,7 +908,7 @@ impl WorkerPool {
             None,
             &src_sess.session_key,
             src_sess.chat_type,
-            if src_sess.chat_type == wecom_core::ChatType::Dm {
+            if src_sess.chat_type == haro_core::ChatType::Dm {
                 Some(src_sess.chat_id.as_str())
             } else {
                 None
@@ -1301,8 +1301,8 @@ impl WorkerPool {
                     .unwrap()
                     .as_ref()
                     .and_then(|m| m.lock().unwrap().get(&task.task_id).cloned())
-                    .or_else(|| wecom_core::desktop_dm_bot_id(sk).map(str::to_string));
-                let lease_desktop_only = wecom_core::is_desktop_dm_session_key(sk)
+                    .or_else(|| haro_core::desktop_dm_bot_id(sk).map(str::to_string));
+                let lease_desktop_only = haro_core::is_desktop_dm_session_key(sk)
                     || self
                         .desktop_origin_tasks
                         .lock()
@@ -1645,8 +1645,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use wecom_core::{HarnessInfo, HarnessKind};
-    use wecom_harness::{Harness, TurnResult};
+    use haro_core::{HarnessInfo, HarnessKind};
+    use haro_harness::{Harness, TurnResult};
 
     #[tokio::test]
     async fn concurrency_cap_queues_excess_tasks_and_relays_in_fifo_order() {

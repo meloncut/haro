@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tracing::{info, warn};
 use uuid::Uuid;
-use wecom_core::{BotProfile, ChannelKind, ChatType, InboundMessage};
+use haro_core::{BotProfile, ChannelKind, ChatType, InboundMessage};
 
 const WECOM_WS_URL: &str = "wss://openws.work.weixin.qq.com";
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -963,12 +963,12 @@ mod tests {
             app_id: "bot_id_123".into(),
             secret: "secret_xyz".into(),
             owner_user_ids: vec!["mafty".into()],
-            orchestrator_harness: wecom_core::HarnessKind::Antigravity,
+            orchestrator_harness: haro_core::HarnessKind::Antigravity,
             orchestrator_model: None,
             orchestrator_reasoning_effort: None,
             workspace_root: String::new(),
             orchestrator_workspace: "/tmp".into(),
-            default_worker_harness: wecom_core::HarnessKind::Antigravity,
+            default_worker_harness: haro_core::HarnessKind::Antigravity,
             default_worker_model: None,
             default_worker_reasoning_effort: None,
             tasks_workspace_root: "/tmp".into(),

@@ -15,16 +15,16 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
-use wecom_channel::{ChannelManager, WeComDirectoryClient};
-use wecom_core::mcp_schema;
-use wecom_core::{
+use haro_channels::{ChannelManager, WeComDirectoryClient};
+use haro_core::mcp_schema;
+use haro_core::{
     approval_action_zh, clean_task_display_title, friendly_masked_group_label, is_opaque_id,
     resolve_session_display_name, resolve_source_display_name, resolve_user_display_name,
     task_status_zh, AppSettings, BotProfile, ChatType, Contact, EffectivePermission, EventBus,
     HarnessKind, InboundMessage, MemoryStore, Message, ReplyMode, Session, SkillCandidate, Store,
     Task, TrustTier,
 };
-use wecom_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
+use haro_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
 
 mod approval;
 mod group_send;
@@ -645,7 +645,7 @@ impl Orchestrator {
     }
 
     fn register_bot_route_for_session(&self, bot: &BotProfile, session_key: &str) {
-        if wecom_core::is_desktop_dm_session_key(session_key) {
+        if haro_core::is_desktop_dm_session_key(session_key) {
             return;
         }
         let known_cid = self.channel_id_for_session(session_key);
@@ -660,7 +660,7 @@ impl Orchestrator {
     /// 查找指定会话所属的机器人档案（`desktop_dm:<bot_id>` 直解 -> 内存缓存 -> 历史消息持久化归属 -> 主机器人），
     /// 并同步刷新通道层的 `session -> (bot_id, channel_id)` 路由映射，确保重启后主动推文/发图也走正确通道。
     fn bot_for_session(&self, settings: &AppSettings, session_key: &str) -> BotProfile {
-        if let Some(local_bid) = wecom_core::desktop_dm_bot_id(session_key)
+        if let Some(local_bid) = haro_core::desktop_dm_bot_id(session_key)
             && let Some(found) = settings.bots.iter().find(|b| b.id == local_bid)
         {
             return found.clone();
@@ -798,7 +798,7 @@ impl Orchestrator {
                 return json!({"status": "duplicate_ignored", "session_key": session_key});
             }
             let root = self.memory.memory_path().parent().map(PathBuf::from);
-            Some(wecom_channel::incoming::receive(&msg.images, root).await)
+            Some(haro_channels::incoming::receive(&msg.images, root).await)
         };
         let settings = self.settings();
         if let Some(raw_bid) = msg.bot_id.as_deref() {
@@ -829,7 +829,7 @@ impl Orchestrator {
         let contact_source = if msg.channel == "telegram" {
             "telegram_channel"
         } else {
-            "wecom_channel"
+            "haro_channels"
         };
         if is_real_channel
             && !msg.sender_name.trim().is_empty()
@@ -1097,8 +1097,8 @@ impl Orchestrator {
             bail!("403:桌面端仅允许在当前机器人的主人直聊窗口发送消息，禁止向外部或群聊窗口代发");
         }
 
-        let chat_id = if wecom_core::is_desktop_dm_session_key(&target_sk) {
-            wecom_core::desktop_dm_chat_id(&bot.id)
+        let chat_id = if haro_core::is_desktop_dm_session_key(&target_sk) {
+            haro_core::desktop_dm_chat_id(&bot.id)
         } else {
             target_sk
                 .strip_prefix("dm:")
@@ -1265,7 +1265,7 @@ impl Orchestrator {
             .iter()
             .any(|m| m.channel != "desktop" && m.channel != "simulator");
         let has_desktop_inbound = batch.iter().any(|m| m.channel == "desktop");
-        let is_desktop_local_session = wecom_core::is_desktop_dm_session_key(&session.session_key);
+        let is_desktop_local_session = haro_core::is_desktop_dm_session_key(&session.session_key);
         let is_desktop_only_batch = !has_external_inbound && has_desktop_inbound;
 
         if session.reply_mode == ReplyMode::Silent && !has_desktop_inbound {
@@ -1553,7 +1553,7 @@ impl Orchestrator {
                 batch,
                 stream_started,
                 false,
-                wecom_core::is_desktop_dm_session_key(&session.session_key),
+                haro_core::is_desktop_dm_session_key(&session.session_key),
             )
             .await?;
         Ok(reply)
@@ -1753,7 +1753,7 @@ impl Orchestrator {
         };
 
         let res = match engine.run_turn(req, hooks).await {
-            Err(err) if err.is::<wecom_harness::antigravity::ReplyTimeout>() => {
+            Err(err) if err.is::<haro_harness::antigravity::ReplyTimeout>() => {
                 warn!("总管等待回复超时，机器人 {}，总上限 {} 秒，空闲上限 {:?} 秒", bot.id, hard, idle);
                 return Ok((timeout_reply(lease_guard.as_ref()), String::new()));
             }
@@ -1844,7 +1844,7 @@ impl Orchestrator {
                     Some(session),
                     &settings,
                 );
-                format!("[{who}]: {}{}", m.content, wecom_channel::incoming::hint(m))
+                format!("[{who}]: {}{}", m.content, haro_channels::incoming::hint(m))
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -2365,10 +2365,10 @@ impl Orchestrator {
             );
         }
         let candidates = [
-            (HarnessKind::Codex, wecom_harness::codex_binary_path().is_some()),
+            (HarnessKind::Codex, haro_harness::codex_binary_path().is_some()),
             (
                 HarnessKind::ClaudeCode,
-                wecom_harness::claude_binary_path().is_some(),
+                haro_harness::claude_binary_path().is_some(),
             ),
         ];
         for (candidate, available) in candidates {
@@ -2406,9 +2406,9 @@ impl Orchestrator {
         lease_desktop_only: bool,
         turn_token: Option<&str>,
     ) -> Result<Value> {
-        let clean_req_model = wecom_core::normalize_model_or_effort_opt(requested_model)
+        let clean_req_model = haro_core::normalize_model_or_effort_opt(requested_model)
             .map_err(|e| anyhow!("400:{e}"))?;
-        let clean_req_effort = wecom_core::normalize_model_or_effort_opt(requested_effort)
+        let clean_req_effort = haro_core::normalize_model_or_effort_opt(requested_effort)
             .map_err(|e| anyhow!("400:{e}"))?;
         let explicit = requested_engine.and_then(HarnessKind::from_str_opt);
         let mut route = bot.resolve_worker_route(
@@ -2536,7 +2536,7 @@ impl Orchestrator {
                 .lock()
                 .unwrap()
                 .insert(created.task_id.clone(), bot.id.clone());
-            if wecom_core::is_desktop_dm_session_key(session_key)
+            if haro_core::is_desktop_dm_session_key(session_key)
                 || lease_desktop_only
                 || self.active_desktop_turns.lock().unwrap().contains(&batch_key)
             {
@@ -3274,7 +3274,7 @@ impl Orchestrator {
             );
         }
         let simulated = session.chat_id.starts_with("sim_");
-        let is_desktop_local = wecom_core::is_desktop_dm_session_key(&session.session_key);
+        let is_desktop_local = haro_core::is_desktop_dm_session_key(&session.session_key);
         let batch_key = sched_key(&bot.id, &session.session_key);
         let is_desktop_turn = lease_desktop_only
             || self
@@ -3289,9 +3289,9 @@ impl Orchestrator {
             bail!("403:当前已开启全局急停，禁止发送图片");
         }
 
-        let mut blocked_roots = wecom_core::resolve_runtime_paths().sensitive_roots();
+        let mut blocked_roots = haro_core::resolve_runtime_paths().sensitive_roots();
         if let Some(mem_parent) = self.memory.memory_path().parent()
-            && let Some(vault) = wecom_core::VaultPaths::detect_from_data_dir(mem_parent)
+            && let Some(vault) = haro_core::VaultPaths::detect_from_data_dir(mem_parent)
         {
             blocked_roots.extend(vault.sensitive_roots());
         }
@@ -3307,7 +3307,7 @@ impl Orchestrator {
 
         let raw_path = image_path.to_string();
         let img = tokio::task::spawn_blocking(move || {
-            wecom_channel::validate_image_path_and_load(&raw_path, &blocked_roots)
+            haro_channels::validate_image_path_and_load(&raw_path, &blocked_roots)
         })
         .await
         .map_err(|e| anyhow!("400:图片安全校验任务异常: {e}"))??;
@@ -3647,7 +3647,7 @@ impl Orchestrator {
             let Some(target) = self.store.get_session(&sub.session_key) else {
                 continue;
             };
-            let is_desktop_origin = sub.desktop_only || wecom_core::is_desktop_dm_session_key(&target.session_key)
+            let is_desktop_origin = sub.desktop_only || haro_core::is_desktop_dm_session_key(&target.session_key)
                 || self
                     .desktop_origin_tasks
                     .lock()
@@ -3751,8 +3751,8 @@ impl Orchestrator {
     // 原机器人未上线时绝不能借用其他在线机器人的通道。
     async fn send_completion(&self, bot: &BotProfile, target: &Session, text: &str) -> bool {
         let sk = &target.session_key;
-        let kind = wecom_core::infer_channel_kind_from_session_key(sk)
-            .unwrap_or(wecom_core::ChannelKind::WeCom);
+        let kind = haro_core::infer_channel_kind_from_session_key(sk)
+            .unwrap_or(haro_core::ChannelKind::WeCom);
         let cid = self.channel_id_for_session(sk);
         let Some(channel) = bot.find_channel_for_session(cid.as_deref(), sk) else { return false };
         if !bot.enabled || !channel.enabled || channel.channel != kind
@@ -3869,7 +3869,7 @@ impl Orchestrator {
         fresh_session.mcp_schema_sig = binding.mcp_schema_sig;
         fresh_session.mcp_relay_at = binding.mcp_relay_at;
         let is_desktop_only_relay =
-            is_desktop_origin || wecom_core::is_desktop_dm_session_key(&fresh_session.session_key);
+            is_desktop_origin || haro_core::is_desktop_dm_session_key(&fresh_session.session_key);
         if fresh_session.reply_mode == ReplyMode::Silent && !is_desktop_only_relay {
             return Ok(RelayDelivery::Skipped);
         }
@@ -4310,8 +4310,8 @@ impl Orchestrator {
             (format!("dm:{primary}"), primary.to_string(), true)
         } else {
             (
-                wecom_core::desktop_dm_session_key(&primary_bot.id),
-                wecom_core::desktop_dm_chat_id(&primary_bot.id),
+                haro_core::desktop_dm_session_key(&primary_bot.id),
+                haro_core::desktop_dm_chat_id(&primary_bot.id),
                 false,
             )
         };

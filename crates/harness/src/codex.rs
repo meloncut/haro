@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use wecom_core::{sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption};
+use haro_core::{sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption};
 
 pub fn codex_binary_path() -> Option<PathBuf> {
     find_in_path(&[
@@ -21,8 +21,8 @@ pub fn codex_binary_path() -> Option<PathBuf> {
     ])
 }
 
-/// Locates `wecom-hub-mcp` alongside the current binary, in `WECOM_HUB_MCP_BIN`, or in Haro.app / PATH.
-pub fn wecom_hub_mcp_binary_path() -> Option<PathBuf> {
+/// Locates `haro-mcp` (or legacy `wecom-hub-mcp`) alongside the current binary, in `WECOM_HUB_MCP_BIN`, or in Haro.app / PATH.
+pub fn haro_hub_mcp_binary_path() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("WECOM_HUB_MCP_BIN") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
@@ -35,18 +35,22 @@ pub fn wecom_hub_mcp_binary_path() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let bin_name = if cfg!(windows) {
-            "wecom-hub-mcp.exe"
+        let candidates: &[&str] = if cfg!(windows) {
+            &["haro-mcp.exe", "wecom-hub-mcp.exe"]
         } else {
-            "wecom-hub-mcp"
+            &["haro-mcp", "wecom-hub-mcp"]
         };
-        let sibling = dir.join(bin_name);
-        if sibling.is_file() {
-            return Some(sibling);
+        for bin_name in candidates {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
         }
     }
     find_in_path(&[
+        "/Applications/Haro.app/Contents/MacOS/haro-mcp",
         "/Applications/Haro.app/Contents/MacOS/wecom-hub-mcp",
+        "haro-mcp",
         "wecom-hub-mcp",
     ])
 }
@@ -361,7 +365,7 @@ impl CodexHarness {
         std::env::var_os("CODEX_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| wecom_core::host_home_dir().unwrap_or_default().join(".codex"))
+            .unwrap_or_else(|| haro_core::host_home_dir().unwrap_or_default().join(".codex"))
     }
 
     async fn thread_flag(&self, id: String, sql: &'static str) -> Result<Option<bool>> {
@@ -411,8 +415,8 @@ impl CodexHarness {
         cmd.env_remove("WECOM_HUB_URL");
         cmd.env_remove("WECOM_HUB_MCP_SOCK");
         cmd.env_remove("WECOM_HUB_TURN_TOKEN");
-        let ssh_env = wecom_core::resolve_active_ssh_env();
-        wecom_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
+        let ssh_env = haro_core::resolve_active_ssh_env();
+        haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         let is_hub_orchestrator = req.role == TurnRole::Orchestrator
             && req
                 .tags
@@ -597,7 +601,7 @@ impl CodexHarness {
         hooks: &TurnHooks,
         started: Instant,
     ) -> Result<CodexAttemptOutcome> {
-        let mcp_bin = wecom_hub_mcp_binary_path();
+        let mcp_bin = haro_hub_mcp_binary_path();
         let mut cmd = self.configure_command(
             bin,
             req,
@@ -1176,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn hub_orchestrator_auto_approves_only_wecom_hub_for_new_and_resume() {
+    fn hub_orchestrator_auto_approves_only_haro_hub_for_new_and_resume() {
         const APPROVE: &str = r#"mcp_servers.wecom-hub.default_tools_approval_mode="approve""#;
         let harness = CodexHarness::with_access_token_and_url(
             std::sync::Arc::new("codex-secret".into()),

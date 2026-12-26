@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use wecom_core::{
+use haro_core::{
     infer_channel_kind_from_session_key, AppSettings, BotChannelConfig, BotProfile, ChannelInfo,
     ChannelKind, ChatType, InboundMessage, PRIMARY_CHANNEL_ID,
 };
@@ -329,7 +329,7 @@ impl ChannelManager {
     pub fn list_status(&self, settings: &AppSettings) -> Vec<ChannelInfo> {
         let ch_online = self.channel_online_map(settings);
         let ch_runtime = self.channel_runtime_map(settings);
-        let mut wecom_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
+        let mut haro_channelss_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
         let mut telegram_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
         let mut kook_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
         let mut feishu_enabled = false;
@@ -339,7 +339,7 @@ impl ChannelManager {
         for b in &settings.bots {
             for c in &b.channels {
                 match c.channel {
-                    ChannelKind::WeCom => wecom_channels_cfg.push((b, c)),
+                    ChannelKind::WeCom => haro_channelss_cfg.push((b, c)),
                     ChannelKind::Telegram => telegram_channels_cfg.push((b, c)),
                     ChannelKind::Kook => kook_channels_cfg.push((b, c)),
                     ChannelKind::Feishu => {
@@ -353,12 +353,12 @@ impl ChannelManager {
                 }
             }
         }
-        let wecom_online = wecom_channels_cfg.iter().any(|(b, c)| {
+        let wecom_online = haro_channelss_cfg.iter().any(|(b, c)| {
             *ch_online
                 .get(&channel_runtime_key(&b.id, &c.id))
                 .unwrap_or(&false)
         });
-        let wecom_configured = wecom_channels_cfg
+        let wecom_configured = haro_channelss_cfg
             .iter()
             .any(|(_, c)| !c.app_id.trim().is_empty() && !c.secret.trim().is_empty())
             || settings.bots.iter().any(|b| {
@@ -367,7 +367,7 @@ impl ChannelManager {
                     && !b.app_id.trim().is_empty()
                     && !b.secret.trim().is_empty()
             });
-        let wecom_enabled = wecom_channels_cfg.iter().any(|(_, c)| c.enabled)
+        let wecom_enabled = haro_channelss_cfg.iter().any(|(_, c)| c.enabled)
             || settings
                 .bots
                 .iter()
@@ -594,7 +594,7 @@ impl ChannelManager {
     }
 
     #[doc(hidden)]
-    pub fn register_wecom_channel(
+    pub fn register_haro_channels(
         &self,
         bot_id: &str,
         session_key: Option<&str>,

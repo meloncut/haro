@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
-use wecom_core::{AppSettings, EventBus, Store, Task};
+use haro_core::{AppSettings, EventBus, Store, Task};
 
 /// 通用的可再生构建/依赖缓存目录名称（纯通用生命周期治理，不注入任何语言特定环境变量）。
 const REPRODUCIBLE_CACHE_DIRS: &[&str] = &[
@@ -478,12 +478,12 @@ fn execute_governance_pass(
         normalize_path_for_compare(data_dir),
         normalize_path_for_compare(hub_repo_root),
     ];
-    if let Some(vault) = wecom_core::VaultPaths::detect_from_data_dir(data_dir).or_else(|| {
+    if let Some(vault) = haro_core::VaultPaths::detect_from_data_dir(data_dir).or_else(|| {
         tasks_root
             .as_ref()
             .and_then(|tr| tr.parent())
-            .filter(|parent| wecom_core::VaultPaths::is_vault_root(parent))
-            .map(wecom_core::VaultPaths::from_root)
+            .filter(|parent| haro_core::VaultPaths::is_vault_root(parent))
+            .map(haro_core::VaultPaths::from_root)
     }) {
         for protected in [
             vault.data_dir(),
@@ -991,8 +991,8 @@ fn collect_linked_worktree_candidates(ws_root: &Path) -> Vec<PathBuf> {
 fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir);
-    let ssh = wecom_core::resolve_active_ssh_env();
-    wecom_core::apply_ssh_env_to_std_command(&mut cmd, ssh.as_ref());
+    let ssh = haro_core::resolve_active_ssh_env();
+    haro_core::apply_ssh_env_to_std_command(&mut cmd, ssh.as_ref());
     cmd
 }
 
@@ -1281,8 +1281,8 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wecom_core::{HarnessKind, MemoryStore};
-    use wecom_harness::HarnessRegistry;
+    use haro_core::{HarnessKind, MemoryStore};
+    use haro_harness::HarnessRegistry;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -1461,10 +1461,10 @@ mod tests {
         store
             .ensure_session(
                 "dm:owner",
-                wecom_core::ChatType::Dm,
+                haro_core::ChatType::Dm,
                 "owner",
                 "主人",
-                wecom_core::TrustTier::Owner,
+                haro_core::TrustTier::Owner,
             )
             .unwrap();
         store.update_session(
@@ -1534,7 +1534,7 @@ mod tests {
         assert!(store.get_task("T-done-merged").unwrap().archived);
         assert!(!store.get_task("T-active-running").unwrap().archived);
         let orch_detail = store
-            .engine_session_detail(wecom_core::TrustTier::Owner, "antigravity:22222222-2222-4222-8222-222222222222")
+            .engine_session_detail(haro_core::TrustTier::Owner, "antigravity:22222222-2222-4222-8222-222222222222")
             .unwrap();
         assert_ne!(orch_detail["archive_state"], "archived");
 

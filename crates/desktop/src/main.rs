@@ -17,7 +17,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 use tracing_subscriber::EnvFilter;
-use wecom_server::{serve_local_with_listener, AppState};
+use haro_server::{serve_local_with_listener, AppState};
 
 static ACTIVE_PORT: AtomicU16 = AtomicU16::new(8787);
 
@@ -52,7 +52,7 @@ fn api_access_token(
 }
 
 fn runtime_probe_dir_no_create() -> PathBuf {
-    wecom_core::resolve_runtime_paths().cache_dir()
+    haro_core::resolve_runtime_paths().cache_dir()
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -134,7 +134,7 @@ fn main() {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
-    let runtime = wecom_core::resolve_runtime_paths();
+    let runtime = haro_core::resolve_runtime_paths();
     if let Err(err) = runtime.ensure_ready() {
         tracing::error!("初始化哈罗运行目录失败: {err:#}");
         std::process::exit(1);

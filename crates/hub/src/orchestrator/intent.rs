@@ -109,7 +109,7 @@ impl Orchestrator {
         let mut incoming = raw.and_then(parse);
         if let Some(d) = incoming.as_mut().filter(|d| d.image && !d.body.is_empty()) {
             d.bytes =
-                wecom_channel::validate_image_path_and_load(&d.body, &self.group_image_roots())
+                haro_channels::validate_image_path_and_load(&d.body, &self.group_image_roots())
                     .ok()
                     .map(|i| i.bytes);
         }

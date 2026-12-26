@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-use wecom_core::{IncomingImage, Message};
+use haro_core::{IncomingImage, Message};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const TOO_BIG: &str = "图片超过 10 MiB";

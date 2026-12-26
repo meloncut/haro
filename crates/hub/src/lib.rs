@@ -41,8 +41,8 @@ pub(crate) fn resolve_antigravity_project_id(
         }
         let ws_path = std::path::Path::new(trimmed);
         let by_path = match projects_dir_override {
-            Some(dir) => wecom_harness::antigravity::resolve_project_id_for_path_in(dir, ws_path),
-            None => wecom_harness::antigravity::resolve_project_id_for_path(ws_path),
+            Some(dir) => haro_harness::antigravity::resolve_project_id_for_path_in(dir, ws_path),
+            None => haro_harness::antigravity::resolve_project_id_for_path(ws_path),
         };
         if by_path.is_some() {
             return by_path;
@@ -50,9 +50,9 @@ pub(crate) fn resolve_antigravity_project_id(
     }
     match projects_dir_override {
         Some(dir) => {
-            wecom_harness::antigravity::resolve_project_id_by_name_in(dir, fallback_project_name)
+            haro_harness::antigravity::resolve_project_id_by_name_in(dir, fallback_project_name)
         }
-        None => wecom_harness::antigravity::resolve_project_id_by_name(fallback_project_name),
+        None => haro_harness::antigravity::resolve_project_id_by_name(fallback_project_name),
     }
 }
 
@@ -65,13 +65,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::Notify;
-    use wecom_channel::ChannelManager;
+    use haro_channels::ChannelManager;
     use serde_json::{json, Value};
-    use wecom_core::{
+    use haro_core::{
         AppSettings, ChatType, EventBus, HarnessInfo, HarnessKind, InboundMessage, MemorySection,
         MemoryStore, Message, Store, Task, TrustTier,
     };
-    use wecom_harness::{Harness, HarnessRegistry, TurnHooks, TurnRequest, TurnResult};
+    use haro_harness::{Harness, HarnessRegistry, TurnHooks, TurnRequest, TurnResult};
 
     type MockTurnHandler = Arc<
         dyn Fn(TurnRequest) -> Pin<Box<dyn Future<Output = anyhow::Result<TurnResult>> + Send>>
@@ -221,10 +221,10 @@ mod tests {
         sec_settings.ensure_bots();
         sec_settings.bots[0].channels[0]
             .window_configs
-            .push(wecom_core::ChannelWindowConfig {
+            .push(haro_core::ChannelWindowConfig {
                 session_key: "group:rd".into(),
                 reply_mode: None,
-                permission_group_id: Some(wecom_core::READONLY_GROUP_ID.into()),
+                permission_group_id: Some(haro_core::READONLY_GROUP_ID.into()),
             });
         store.save_settings(&sec_settings).unwrap();
         store
@@ -503,7 +503,7 @@ mod tests {
         store.update_session(
             "dm:sim_silent",
             None,
-            Some(wecom_core::ReplyMode::Silent),
+            Some(haro_core::ReplyMode::Silent),
             None,
         );
 
@@ -1501,10 +1501,10 @@ mod tests {
         sec_settings.ensure_bots();
         sec_settings.bots[0].channels[0]
             .window_configs
-            .push(wecom_core::ChannelWindowConfig {
+            .push(haro_core::ChannelWindowConfig {
                 session_key: "group:rd".into(),
                 reply_mode: None,
-                permission_group_id: Some(wecom_core::READONLY_GROUP_ID.into()),
+                permission_group_id: Some(haro_core::READONLY_GROUP_ID.into()),
             });
         store.save_settings(&sec_settings).unwrap();
         store
@@ -1657,17 +1657,17 @@ mod tests {
         settings.ensure_bots();
         settings.bots[0].channels[0]
             .window_configs
-            .push(wecom_core::ChannelWindowConfig {
+            .push(haro_core::ChannelWindowConfig {
                 session_key: "group:wr888_TECH_4321".into(),
                 reply_mode: None,
-                permission_group_id: Some(wecom_core::READONLY_GROUP_ID.into()),
+                permission_group_id: Some(haro_core::READONLY_GROUP_ID.into()),
             });
         store.save_settings(&settings).unwrap();
 
         // 1. 模拟企微收信：协议未带名字（sender_name 为空）
         let owner_res = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "in-owner-1".into(),
@@ -1690,7 +1690,7 @@ mod tests {
 
         let group_res = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "in-group-1".into(),
@@ -1790,7 +1790,7 @@ mod tests {
         // 6. 本地联调发送固定名称("本地测试")时，绝不能污染真实联系人 contacts 或篡改主人称呼
         let sim_res = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "sim-pollute-guard-1".into(),
@@ -1859,7 +1859,7 @@ mod tests {
 
             async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> anyhow::Result<TurnResult> {
                 self.captured_reqs.lock().unwrap().push(req.clone());
-                if req.role == wecom_harness::TurnRole::Worker {
+                if req.role == haro_harness::TurnRole::Worker {
                     if let Some(cb) = &hooks.on_session_ready {
                         cb("agy:worker-live-99".into());
                     }
@@ -1952,7 +1952,7 @@ mod tests {
 
         // 1. 续聊总管时必须同时携带增量 prompt 与完整人设兜底 new_session_prompt，且 project_id 锁定企微总管会话
         orch.ingest(
-            wecom_core::InboundMessage {
+            haro_core::InboundMessage {
                 images: vec![],
                 direct_sent_ms: None,
                 msg_uid: "u-bootstrap-1".into(),
@@ -2052,12 +2052,12 @@ mod tests {
 
             async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> anyhow::Result<TurnResult> {
                 self.reqs.lock().unwrap().push(req.clone());
-                if req.role == wecom_harness::TurnRole::Orchestrator {
+                if req.role == haro_harness::TurnRole::Orchestrator {
                     if let Some(cb) = &hooks.on_session_ready {
                         cb("agy:orch-persisted-early".into());
                     }
                     assert_eq!((req.hard_timeout_sec, req.idle_timeout_sec), (Some(600), Some(300)));
-                    return Err(wecom_harness::antigravity::ReplyTimeout.into());
+                    return Err(haro_harness::antigravity::ReplyTimeout.into());
                 }
                 let call_idx = {
                     let mut n = self.worker_calls.lock().unwrap();
@@ -2099,7 +2099,7 @@ mod tests {
 
         // 1. 即使总管本轮最终报错/超时，on_session_ready 也必须先持久化重建后的新 session_id
         orch.ingest(
-            wecom_core::InboundMessage {
+            haro_core::InboundMessage {
                 images: vec![],
                 direct_sent_ms: None,
                 msg_uid: "u-early-1".into(),
@@ -2148,7 +2148,7 @@ mod tests {
             let captured = reqs.lock().unwrap();
             let worker_reqs: Vec<&TurnRequest> = captured
                 .iter()
-                .filter(|r| r.role == wecom_harness::TurnRole::Worker)
+                .filter(|r| r.role == haro_harness::TurnRole::Worker)
                 .collect();
             assert_eq!(worker_reqs.len(), 2);
             assert!(worker_reqs[1].existing_session_id.is_none());
@@ -2622,10 +2622,10 @@ mod tests {
         let store = Arc::new(Store::open(&dir.join("state.db")).unwrap());
         let settings = AppSettings {
             bots: vec![
-                wecom_core::BotProfile {
+                haro_core::BotProfile {
                     id: "bot-alpha".into(),
                     name: "阿尔法".into(),
-                    channel: wecom_core::ChannelKind::WeCom,
+                    channel: haro_core::ChannelKind::WeCom,
                     enabled: true,
                     app_id: "a1".into(),
                     secret: "s1".into(),
@@ -2645,10 +2645,10 @@ mod tests {
                 channels_initialized: false,
                 permission_groups: vec![],
                 },
-                wecom_core::BotProfile {
+                haro_core::BotProfile {
                     id: "bot-beta".into(),
                     name: "贝塔".into(),
-                    channel: wecom_core::ChannelKind::WeCom,
+                    channel: haro_core::ChannelKind::WeCom,
                     enabled: true,
                     app_id: "a2".into(),
                     secret: "s2".into(),
@@ -2689,7 +2689,7 @@ mod tests {
 
             let res = orch
                 .ingest(
-                    wecom_core::InboundMessage {
+                    haro_core::InboundMessage {
                         images: vec![],
                         direct_sent_ms: None,
                         msg_uid: "in-beta-1".into(),
@@ -3007,7 +3007,7 @@ mod tests {
         );
         assert_eq!(
             sess_after_handover.mcp_schema_sig.as_deref(),
-            Some(wecom_core::mcp_schema::capability_signature().as_str())
+            Some(haro_core::mcp_schema::capability_signature().as_str())
         );
         assert_eq!(*archived_sids.lock().unwrap(), vec!["agy:old-legacy-1".to_string()]);
 
@@ -3109,10 +3109,10 @@ mod tests {
         rd_settings.ensure_bots();
         rd_settings.bots[0].channels[0]
             .window_configs
-            .push(wecom_core::ChannelWindowConfig {
+            .push(haro_core::ChannelWindowConfig {
                 session_key: "group:rd".into(),
                 reply_mode: None,
-                permission_group_id: Some(wecom_core::READONLY_GROUP_ID.into()),
+                permission_group_id: Some(haro_core::READONLY_GROUP_ID.into()),
             });
         store.save_settings(&rd_settings).unwrap();
         store
@@ -3149,7 +3149,7 @@ mod tests {
         let eid3 = internal_spawned["assignment"]["epic_id"].as_str().unwrap();
         let tid3 = internal_spawned["assignment"]["theme_id"].as_str().unwrap();
         let board3 = store
-            .catalog_board(TrustTier::Internal, &wecom_core::catalog::CatalogQuery::default())
+            .catalog_board(TrustTier::Internal, &haro_core::catalog::CatalogQuery::default())
             .unwrap();
         assert!(
             board3["epics"]
@@ -3380,7 +3380,7 @@ mod tests {
         }
 
         #[async_trait::async_trait]
-        impl wecom_harness::Harness for CaptureHarness {
+        impl haro_harness::Harness for CaptureHarness {
             fn kind(&self) -> HarnessKind {
                 self.kind
             }
@@ -3401,7 +3401,7 @@ mod tests {
                 }
             }
             async fn run_turn(&self, req: TurnRequest, _hooks: TurnHooks) -> anyhow::Result<TurnResult> {
-                let is_orch = req.role == wecom_harness::TurnRole::Orchestrator;
+                let is_orch = req.role == haro_harness::TurnRole::Orchestrator;
                 self.reqs.lock().unwrap().push(req);
                 Ok(TurnResult {
                     session_id: format!("sess:{:?}", self.kind),
@@ -3412,7 +3412,7 @@ mod tests {
         }
 
         let dir = std::env::temp_dir().join(format!(
-            "wecom_hub_model_route_{}",
+            "haro_hub_model_route_{}",
             uuid::Uuid::new_v4()
         ));
         let _ = std::fs::create_dir_all(&dir);
@@ -3420,10 +3420,10 @@ mod tests {
         let mut settings = store.load_settings();
         settings.antigravity_orchestrator_model = "flash".into();
         settings.antigravity_worker_model = "pro".into();
-        let bot = wecom_core::BotProfile {
+        let bot = haro_core::BotProfile {
             id: "bot-codex".into(),
             name: "研发助手".into(),
-            channel: wecom_core::ChannelKind::WeCom,
+            channel: haro_core::ChannelKind::WeCom,
             enabled: true,
             app_id: "app-c".into(),
             secret: "sec-c".into(),
@@ -3438,7 +3438,7 @@ mod tests {
             default_worker_reasoning_effort: Some("medium".into()),
             tasks_workspace_root: dir.to_string_lossy().into(),
             repositories_root: String::new(),
-            routing_rules: vec![wecom_core::RoutingRule {
+            routing_rules: vec![haro_core::RoutingRule {
                 id: "rule-debug".into(),
                 name: "深度排错".into(),
                 keywords: vec!["崩溃".into(), "panic".into()],
@@ -3538,7 +3538,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|r| r.role == wecom_harness::TurnRole::Worker)
+                .any(|r| r.role == haro_harness::TurnRole::Worker)
             {
                 break;
             }
@@ -3547,14 +3547,14 @@ mod tests {
         let codex_reqs = codex_mock.reqs.lock().unwrap().clone();
         let codex_workers: Vec<&TurnRequest> = codex_reqs
             .iter()
-            .filter(|r| r.role == wecom_harness::TurnRole::Worker)
+            .filter(|r| r.role == haro_harness::TurnRole::Worker)
             .collect();
         assert_eq!(codex_workers.len(), 1);
         assert_eq!(codex_workers[0].model.as_deref(), Some("gpt-5.4"));
         assert_eq!(codex_workers[0].reasoning_effort.as_deref(), Some("xhigh"));
         for orch_req in codex_reqs
             .iter()
-            .filter(|r| r.role == wecom_harness::TurnRole::Orchestrator)
+            .filter(|r| r.role == haro_harness::TurnRole::Orchestrator)
         {
             assert_eq!(orch_req.model, None);
             assert_eq!(orch_req.reasoning_effort.as_deref(), Some("high"));
@@ -3647,7 +3647,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|r| r.role == wecom_harness::TurnRole::Worker)
+                .filter(|r| r.role == haro_harness::TurnRole::Worker)
                 .count();
             if worker_count >= 2 {
                 break;
@@ -3657,7 +3657,7 @@ mod tests {
         let codex_reqs_after = codex_mock.reqs.lock().unwrap().clone();
         let retried_worker = codex_reqs_after
             .iter()
-            .rfind(|r| r.role == wecom_harness::TurnRole::Worker)
+            .rfind(|r| r.role == haro_harness::TurnRole::Worker)
             .unwrap();
         assert_eq!(retried_worker.model.as_deref(), Some("gpt-5.4"));
         assert_eq!(retried_worker.reasoning_effort.as_deref(), Some("xhigh"));
@@ -3690,7 +3690,7 @@ mod tests {
         // 1. 主人白名单为空时，本地联调私聊用独立 sim_owner 仍可按所选「主人」等级正常联调
         let sim_owner_res = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "sim-owner-dm-1".into(),
@@ -3718,7 +3718,7 @@ mod tests {
         // 2. 同一默认联调窗口切换信任等级时立即生效（Owner -> External -> Owner）
         let _ = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "sim-owner-dm-2".into(),
@@ -3745,7 +3745,7 @@ mod tests {
         // 3. 严守安全边界：模拟器指定非 sim_ 的外部 chat_id 时绝不得提权为 Owner
         let _ = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "sim-spoof-chat-1".into(),
@@ -3772,7 +3772,7 @@ mod tests {
         // 4. 本地联调群聊即便选了 owner 也必须降级为 internal
         let _ = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "sim-group-1".into(),
@@ -3799,7 +3799,7 @@ mod tests {
         // 5. 真实企微通道的占位词（如 owner_me）绝不会被当成主人提权
         let _ = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "wecom-fake-owner-1".into(),
@@ -3838,7 +3838,7 @@ mod tests {
 
         let _ = orch
             .ingest(
-                wecom_core::InboundMessage {
+                haro_core::InboundMessage {
                     images: vec![],
                     direct_sent_ms: None,
                     msg_uid: "wecom-cross-bot-1".into(),
@@ -3950,7 +3950,7 @@ mod tests {
         settings.bots[0].default_worker_harness = HarnessKind::Antigravity;
         settings.bots[0].routing_rules.clear();
         // 配置 3 个真实窗口：主人（超级管理员）、同事（只读权限组 + 自定义规则）、客户（默认访客）
-        settings.bots[0].permission_groups.push(wecom_core::BotPermissionGroup {
+        settings.bots[0].permission_groups.push(haro_core::BotPermissionGroup {
             id: "pg_custom_ro".into(),
             name: "外部审计只读组".into(),
             is_super_admin: false,
@@ -3960,20 +3960,20 @@ mod tests {
             description: "审计只读".into(),
         });
         settings.bots[0].channels[0].window_configs = vec![
-            wecom_core::ChannelWindowConfig {
+            haro_core::ChannelWindowConfig {
                 session_key: "dm:wo_boss".into(),
-                reply_mode: Some(wecom_core::ReplyMode::Auto),
-                permission_group_id: Some(wecom_core::SUPER_ADMIN_GROUP_ID.into()),
+                reply_mode: Some(haro_core::ReplyMode::Auto),
+                permission_group_id: Some(haro_core::SUPER_ADMIN_GROUP_ID.into()),
             },
-            wecom_core::ChannelWindowConfig {
+            haro_core::ChannelWindowConfig {
                 session_key: "dm:wo_auditor".into(),
-                reply_mode: Some(wecom_core::ReplyMode::Auto),
+                reply_mode: Some(haro_core::ReplyMode::Auto),
                 permission_group_id: Some("pg_custom_ro".into()),
             },
-            wecom_core::ChannelWindowConfig {
+            haro_core::ChannelWindowConfig {
                 session_key: "dm:wo_guest".into(),
-                reply_mode: Some(wecom_core::ReplyMode::Auto),
-                permission_group_id: Some(wecom_core::GUEST_GROUP_ID.into()),
+                reply_mode: Some(haro_core::ReplyMode::Auto),
+                permission_group_id: Some(haro_core::GUEST_GROUP_ID.into()),
             },
         ];
         settings.bots[0]
@@ -4170,7 +4170,7 @@ mod tests {
     #[tokio::test]
     async fn desktop_direct_chat_isolates_bots_does_not_steal_wecom_receipt_and_supports_local_bot() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use wecom_channel::{ChannelAdapter, InboundCallback};
+        use haro_channels::{ChannelAdapter, InboundCallback};
 
         struct SpyExternalChannel {
             stream_starts: Arc<AtomicUsize>,
@@ -4180,15 +4180,15 @@ mod tests {
 
         #[async_trait]
         impl ChannelAdapter for SpyExternalChannel {
-            fn kind(&self) -> wecom_core::ChannelKind {
-                wecom_core::ChannelKind::WeCom
+            fn kind(&self) -> haro_core::ChannelKind {
+                haro_core::ChannelKind::WeCom
             }
             fn is_online(&self) -> bool {
                 true
             }
             async fn start_bot(
                 &self,
-                _bot: wecom_core::BotProfile,
+                _bot: haro_core::BotProfile,
                 _on_inbound: InboundCallback,
             ) -> anyhow::Result<()> {
                 Ok(())
@@ -4424,7 +4424,7 @@ mod tests {
         assert!(store.completion_pending(id, "dm:wo_owner", 1));
         let sent = Arc::new(AtomicUsize::new(0));
         channels.register_channel_adapter(
-            &wecom_channel::channel_runtime_key(&original.id, &original.channels[0].id),
+            &haro_channels::channel_runtime_key(&original.id, &original.channels[0].id),
             None,
             Arc::new(SpyExternalChannel {
                 stream_starts, replies_sent, proactives_sent: sent.clone(),

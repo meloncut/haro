@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-use wecom_core::{
+use haro_core::{
     normalize_telegram_username, redact_proxy_credentials, validate_proxy_url_format,
     BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage,
 };
@@ -1115,7 +1115,7 @@ impl ChannelAdapter for TelegramChannel {
                 secret: bot.secret.clone(),
                 proxy_url: String::new(),
                 bot_username: String::new(),
-                default_permission_group_id: wecom_core::GUEST_GROUP_ID.into(),
+                default_permission_group_id: haro_core::GUEST_GROUP_ID.into(),
                 window_configs: Vec::new(),
             });
         self.start_channel(ch_cfg, on_inbound).await
@@ -1507,7 +1507,7 @@ mod tests {
             secret: token.into(),
             proxy_url: String::new(),
             bot_username: String::new(),
-            default_permission_group_id: wecom_core::GUEST_GROUP_ID.into(),
+            default_permission_group_id: haro_core::GUEST_GROUP_ID.into(),
             window_configs: Vec::new(),
         };
         ch.start_channel(

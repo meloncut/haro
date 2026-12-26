@@ -19,15 +19,15 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 use tracing::info;
 use uuid::Uuid;
-use wecom_channel::{ChannelManager, InboundCallback};
-use wecom_core::{
+use haro_channels::{ChannelManager, InboundCallback};
+use haro_core::{
     approval_action_zh, clean_task_display_title, local_date_from_ms, local_tz_offset_minutes,
     resolve_session_display_name, resolve_source_display_name, resolve_user_display_name,
     task_status_zh, AppSettings, BotProfile, ChatType, Contact, EventBus, InboundMessage,
     MemoryStore, Message, ReplyMode, Session, Store, Task, TrustTier,
 };
-use wecom_harness::HarnessRegistry;
-use wecom_hub::{collect_task_image_paths, EvolutionEngine, Orchestrator, WorkerPool};
+use haro_harness::HarnessRegistry;
+use haro_hub::{collect_task_image_paths, EvolutionEngine, Orchestrator, WorkerPool};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,8 +47,8 @@ pub struct AppState {
     pub cache_dir: PathBuf,
     pub vault_root: Option<PathBuf>,
     pub hub_url: Arc<std::sync::RwLock<Option<String>>>,
-    pub archive_sync: wecom_hub::ArchiveSyncService,
-    pub maintenance: wecom_hub::SpaceGovernanceService,
+    pub archive_sync: haro_hub::ArchiveSyncService,
+    pub maintenance: haro_hub::SpaceGovernanceService,
 }
 
 type InboundTail = (Uuid, tokio::sync::oneshot::Receiver<()>);
@@ -56,12 +56,12 @@ type InboundOrder = Arc<std::sync::Mutex<HashMap<(Option<String>, String), Inbou
 
 impl AppState {
     pub fn bootstrap(data_dir: PathBuf) -> Result<Self> {
-        let detected_vault = wecom_core::VaultPaths::detect_from_data_dir(&data_dir).or_else(|| {
-            wecom_core::resolve_runtime_paths()
+        let detected_vault = haro_core::VaultPaths::detect_from_data_dir(&data_dir).or_else(|| {
+            haro_core::resolve_runtime_paths()
                 .vault()
                 .filter(|v| {
-                    wecom_core::vault::normalize_dir_path(&v.data_dir())
-                        == wecom_core::vault::normalize_dir_path(&data_dir)
+                    haro_core::vault::normalize_dir_path(&v.data_dir())
+                        == haro_core::vault::normalize_dir_path(&data_dir)
                 })
                 .cloned()
         });
@@ -106,8 +106,8 @@ impl AppState {
             bus.clone(),
         );
 
-        let archive_sync = wecom_hub::ArchiveSyncService::new(store.clone(), registry.clone(), workers.clone(), bus.clone());
-        let maintenance = wecom_hub::SpaceGovernanceService::new(
+        let archive_sync = haro_hub::ArchiveSyncService::new(store.clone(), registry.clone(), workers.clone(), bus.clone());
+        let maintenance = haro_hub::SpaceGovernanceService::new(
             store.clone(),
             workers.clone(),
             archive_sync.clone(),
@@ -173,9 +173,9 @@ impl AppState {
         let mcp_registry = self.registry.clone();
         let mcp_store = self.store.clone();
         tokio::spawn(async move {
-            if let Ok(agy) = mcp_registry.get(wecom_core::HarnessKind::Antigravity) {
-                let sig = wecom_core::mcp_schema::capability_signature();
-                let required = wecom_core::mcp_schema::required_tool_names();
+            if let Ok(agy) = mcp_registry.get(haro_core::HarnessKind::Antigravity) {
+                let sig = haro_core::mcp_schema::capability_signature();
+                let required = haro_core::mcp_schema::required_tool_names();
                 let force_refresh =
                     mcp_store.antigravity_refreshed_mcp_sig().as_deref() != Some(sig.as_str());
                 if agy
@@ -403,7 +403,7 @@ impl Drop for McpSocketGuard {
 #[cfg(unix)]
 fn spawn_mcp_unix_socket(state: &AppState) -> Option<McpSocketGuard> {
     use std::os::unix::fs::PermissionsExt;
-    let sock_path = wecom_core::effective_unix_socket_path(&state.cache_dir, "haro-mcp.sock");
+    let sock_path = haro_core::effective_unix_socket_path(&state.cache_dir, "haro-mcp.sock");
     if sock_path.as_os_str().len() > 103 {
         tracing::debug!("MCP Unix socket path exceeds 103 bytes, skipping: {}", sock_path.display());
         return None;
@@ -453,7 +453,7 @@ fn write_mcp_windows_bridge(state: &AppState, base_url: &str) -> Option<McpWindo
         "pid": std::process::id(),
     });
     let raw = serde_json::to_vec_pretty(&payload).ok()?;
-    if let Err(e) = wecom_core::write_atomic_file(&bridge_path, &raw, true) {
+    if let Err(e) = haro_core::write_atomic_file(&bridge_path, &raw, true) {
         tracing::warn!("写入 Windows MCP 本地桥接凭证失败 {}: {e}", bridge_path.display());
         return None;
     }
@@ -484,7 +484,7 @@ pub async fn serve_local_with_listener(
     state.orchestrator.recover_completion_notifications();
     let boot_report = state.workers.recover_interrupted_tasks_on_boot(
         boot_settings,
-        wecom_core::DEFAULT_MAX_BOOT_AUTO_RESUMES,
+        haro_core::DEFAULT_MAX_BOOT_AUTO_RESUMES,
     );
     if !boot_report.auto_resumed.is_empty()
         || !boot_report.exhausted_failed.is_empty()
@@ -554,10 +554,10 @@ fn masked_settings(mut settings: AppSettings) -> Value {
         .unwrap_or_default();
     let effective_personas_dir = settings.effective_personas_dir(Some(&primary_bot));
     let effective_skills_root = settings.effective_skills_install_root();
-    let runtime_paths = wecom_core::resolve_runtime_paths();
+    let runtime_paths = haro_core::resolve_runtime_paths();
     let runtime_vault = runtime_paths.vault().cloned();
-    let ws_vault = wecom_core::VaultPaths::from_root(&effective_workspace_root);
-    let home_dir = wecom_core::host_home_dir_string();
+    let ws_vault = haro_core::VaultPaths::from_root(&effective_workspace_root);
+    let home_dir = haro_core::host_home_dir_string();
     let wecom_has_secret = !settings.channels.wecom.secret.is_empty();
     let wecom_has_corp_secret = !settings.channels.wecom.corp_secret.is_empty();
     let telegram_has_secret = !settings.channels.telegram.bot_token.is_empty();
@@ -568,7 +568,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
     settings.channels.wecom.corp_secret.clear();
     settings.channels.telegram.bot_token.clear();
     settings.channels.telegram.proxy_url =
-        wecom_core::redact_proxy_credentials(&settings.channels.telegram.proxy_url);
+        haro_core::redact_proxy_credentials(&settings.channels.telegram.proxy_url);
     settings.channels.kook.bot_token.clear();
     settings.channels.feishu.app_secret.clear();
     settings.channels.dingtalk.client_secret.clear();
@@ -583,17 +583,17 @@ fn masked_settings(mut settings: AppSettings) -> Value {
     for bot in &mut settings.bots {
         bot.secret.clear();
         for ch in &mut bot.channels {
-            let key = wecom_channel::channel_runtime_key(&bot.id, &ch.id);
+            let key = haro_channels::channel_runtime_key(&bot.id, &ch.id);
             let has_secret = !ch.secret.is_empty();
             channel_secret_flags.insert(key.clone(), Value::Bool(has_secret));
             if has_secret {
                 channel_secret_masks.insert(
                     key,
-                    Value::String(wecom_core::mask_secret_token(&ch.secret)),
+                    Value::String(haro_core::mask_secret_token(&ch.secret)),
                 );
             }
             ch.secret.clear();
-            ch.proxy_url = wecom_core::redact_proxy_credentials(&ch.proxy_url);
+            ch.proxy_url = haro_core::redact_proxy_credentials(&ch.proxy_url);
         }
     }
 
@@ -650,7 +650,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
     if bot.name.trim().is_empty() {
         bot.name = "未命名机器人".into();
     }
-    bot.owner_user_ids = wecom_core::normalize_owner_user_ids(&bot.owner_user_ids);
+    bot.owner_user_ids = haro_core::normalize_owner_user_ids(&bot.owner_user_ids);
 
     // 保留已有渠道未重新填写的密钥（兼容旧顶层 secret 与新版 channels[*].secret；显式零渠道纯本地机器人绝不回填旧密钥）
     if let Some(existing) = settings.bots.iter().find(|b| b.id == bot.id) {
@@ -665,7 +665,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
             if token_unchanged {
                 if let Some(prev_ch) = old_ch {
                     ch.secret = prev_ch.secret.clone();
-                } else if ch.id == wecom_core::PRIMARY_CHANNEL_ID {
+                } else if ch.id == haro_core::PRIMARY_CHANNEL_ID {
                     ch.secret = existing.secret.clone();
                 }
             }
@@ -677,7 +677,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
             }
             if let Some(prev_ch) = old_ch
                 && !prev_ch.proxy_url.is_empty()
-                && ch.proxy_url.trim() == wecom_core::redact_proxy_credentials(&prev_ch.proxy_url)
+                && ch.proxy_url.trim() == haro_core::redact_proxy_credentials(&prev_ch.proxy_url)
             {
                 ch.proxy_url = prev_ch.proxy_url.clone();
             }
@@ -690,7 +690,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
 
     let mut creds_changed = true;
     if let Some(existing) = settings.bots.iter_mut().find(|b| b.id == bot.id) {
-        let old_conn_sig: Vec<(String, wecom_core::ChannelKind, bool, String, String, String)> =
+        let old_conn_sig: Vec<(String, haro_core::ChannelKind, bool, String, String, String)> =
             existing
                 .channels
                 .iter()
@@ -705,7 +705,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
                     )
                 })
                 .collect();
-        let new_conn_sig: Vec<(String, wecom_core::ChannelKind, bool, String, String, String)> =
+        let new_conn_sig: Vec<(String, haro_core::ChannelKind, bool, String, String, String)> =
             bot.channels
                 .iter()
                 .map(|c| {
@@ -864,7 +864,7 @@ async fn verify_telegram_channel(
         Some(p) => {
             if let Some(prev_ch) = saved_ch
                 && !prev_ch.proxy_url.is_empty()
-                && p.trim() == wecom_core::redact_proxy_credentials(&prev_ch.proxy_url)
+                && p.trim() == haro_core::redact_proxy_credentials(&prev_ch.proxy_url)
             {
                 prev_ch.proxy_url.clone()
             } else {
@@ -873,12 +873,12 @@ async fn verify_telegram_channel(
         }
         None => saved_ch.map(|c| c.proxy_url.clone()).unwrap_or_default(),
     };
-    let clean_proxy = match wecom_core::validate_proxy_url_format(&raw_proxy) {
+    let clean_proxy = match haro_core::validate_proxy_url_format(&raw_proxy) {
         Ok(p) => p,
         Err(e) => return err(400, e.to_string()),
     };
 
-    let identity = match wecom_channel::verify_telegram_bot_token(&token, &clean_proxy, None).await {
+    let identity = match haro_channels::verify_telegram_bot_token(&token, &clean_proxy, None).await {
         Ok(id) => id,
         Err(e) => return err(400, e.to_string()),
     };
@@ -891,7 +891,7 @@ async fn verify_telegram_channel(
         identity.username.as_deref(),
     ) && let Some(bot_mut) = settings.bots.iter_mut().find(|b| b.id == bid)
         && let Some(ch_mut) = bot_mut.channels.iter_mut().find(|c| c.id == cid)
-        && ch_mut.channel == wecom_core::ChannelKind::Telegram
+        && ch_mut.channel == haro_core::ChannelKind::Telegram
         && (req_tok_clean.is_empty() || req_tok_clean == ch_mut.secret.trim())
         && ch_mut.bot_username != uname
     {
@@ -905,7 +905,7 @@ async fn verify_telegram_channel(
         "telegram_bot_id": identity.id,
         "first_name": identity.first_name,
         "username": identity.username,
-        "masked_token": wecom_core::mask_secret_token(&token),
+        "masked_token": haro_core::mask_secret_token(&token),
     }))
 }
 
@@ -949,7 +949,7 @@ async fn verify_kook_channel(
         return err(400, "请先填写 KOOK Bot Token");
     }
 
-    let identity = match wecom_channel::verify_kook_bot_token(&token, None).await {
+    let identity = match haro_channels::verify_kook_bot_token(&token, None).await {
         Ok(id) => id,
         Err(e) => return err(400, e.to_string()),
     };
@@ -961,7 +961,7 @@ async fn verify_kook_channel(
         req.channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     ) && let Some(bot_mut) = settings.bots.iter_mut().find(|b| b.id == bid)
         && let Some(ch_mut) = bot_mut.channels.iter_mut().find(|c| c.id == cid)
-        && ch_mut.channel == wecom_core::ChannelKind::Kook
+        && ch_mut.channel == haro_core::ChannelKind::Kook
         && (req_tok_clean.is_empty() || req_tok_clean == ch_mut.secret.trim())
         && ch_mut.bot_username != display_tag
     {
@@ -976,7 +976,7 @@ async fn verify_kook_channel(
         "username": identity.username,
         "identify_num": identity.identify_num,
         "display_tag": display_tag,
-        "masked_token": wecom_core::mask_secret_token(&token),
+        "masked_token": haro_core::mask_secret_token(&token),
     }))
 }
 
@@ -1077,7 +1077,7 @@ async fn get_bot_channel_windows(
         {
             c.display_name.trim().to_string()
         } else {
-            wecom_core::friendly_masked_group_label(&chat_id, eff.trust_tier)
+            haro_core::friendly_masked_group_label(&chat_id, eff.trust_tier)
         };
         let default_reply = match chat_type {
             ChatType::Group => ReplyMode::MentionOnly,
@@ -1104,7 +1104,7 @@ async fn get_bot_channel_windows(
     let runtime_status = st
         .channels
         .channel_runtime_map(&settings)
-        .remove(&wecom_channel::channel_runtime_key(&bot.id, &ch.id))
+        .remove(&haro_channels::channel_runtime_key(&bot.id, &ch.id))
         .unwrap_or_default();
     ok(json!({
         "bot_id": bot.id,
@@ -1467,25 +1467,25 @@ async fn get_harnesses(State(st): State<AppState>) -> Json<Value> {
 
 fn sanitize_app_settings_models(settings: &mut AppSettings) -> anyhow::Result<()> {
     settings.orchestrator_model =
-        wecom_core::normalize_model_or_effort_opt(settings.orchestrator_model.as_deref())
+        haro_core::normalize_model_or_effort_opt(settings.orchestrator_model.as_deref())
             .map_err(|e| anyhow::anyhow!("总管模型 {e}"))?;
-    settings.orchestrator_reasoning_effort = wecom_core::normalize_model_or_effort_opt(
+    settings.orchestrator_reasoning_effort = haro_core::normalize_model_or_effort_opt(
         settings.orchestrator_reasoning_effort.as_deref(),
     )
     .map_err(|e| anyhow::anyhow!("总管思考强度 {e}"))?;
     settings.default_worker_model =
-        wecom_core::normalize_model_or_effort_opt(settings.default_worker_model.as_deref())
+        haro_core::normalize_model_or_effort_opt(settings.default_worker_model.as_deref())
             .map_err(|e| anyhow::anyhow!("默认执行模型 {e}"))?;
-    settings.default_worker_reasoning_effort = wecom_core::normalize_model_or_effort_opt(
+    settings.default_worker_reasoning_effort = haro_core::normalize_model_or_effort_opt(
         settings.default_worker_reasoning_effort.as_deref(),
     )
     .map_err(|e| anyhow::anyhow!("默认执行思考强度 {e}"))?;
     for rule in &mut settings.routing_rules {
         rule.target_model =
-            wecom_core::normalize_model_or_effort_opt(rule.target_model.as_deref())
+            haro_core::normalize_model_or_effort_opt(rule.target_model.as_deref())
                 .map_err(|e| anyhow::anyhow!("路由规则「{}」模型 {e}", rule.name))?;
         rule.target_reasoning_effort =
-            wecom_core::normalize_model_or_effort_opt(rule.target_reasoning_effort.as_deref())
+            haro_core::normalize_model_or_effort_opt(rule.target_reasoning_effort.as_deref())
                 .map_err(|e| anyhow::anyhow!("路由规则「{}」思考强度 {e}", rule.name))?;
     }
     for bot in &mut settings.bots {
@@ -1514,11 +1514,11 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
     }
     if !current.channels.telegram.proxy_url.is_empty()
         && incoming.channels.telegram.proxy_url.trim()
-            == wecom_core::redact_proxy_credentials(&current.channels.telegram.proxy_url)
+            == haro_core::redact_proxy_credentials(&current.channels.telegram.proxy_url)
     {
         incoming.channels.telegram.proxy_url = current.channels.telegram.proxy_url.clone();
     }
-    match wecom_core::validate_proxy_url_format(&incoming.channels.telegram.proxy_url) {
+    match haro_core::validate_proxy_url_format(&incoming.channels.telegram.proxy_url) {
         Ok(p) => incoming.channels.telegram.proxy_url = p,
         Err(e) => return err(400, format!("Telegram 代理地址无效: {e}")),
     }
@@ -1528,19 +1528,19 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
     if incoming.channels.dingtalk.client_secret.trim().is_empty() {
         incoming.channels.dingtalk.client_secret = current.channels.dingtalk.client_secret.clone();
     }
-    incoming.owner_user_ids = wecom_core::normalize_owner_user_ids(&incoming.owner_user_ids);
+    incoming.owner_user_ids = haro_core::normalize_owner_user_ids(&incoming.owner_user_ids);
     if incoming.bots.is_empty() {
         incoming.bots = current.bots.clone();
         let primary_id = incoming.primary_bot_id();
         for bot in &mut incoming.bots {
-            bot.owner_user_ids = wecom_core::normalize_owner_user_ids(&bot.owner_user_ids);
+            bot.owner_user_ids = haro_core::normalize_owner_user_ids(&bot.owner_user_ids);
             if bot.id == primary_id && !(bot.channels_initialized && bot.channels.is_empty()) {
                 bot.owner_user_ids = incoming.owner_user_ids.clone();
             }
         }
     } else {
         for bot in &mut incoming.bots {
-            bot.owner_user_ids = wecom_core::normalize_owner_user_ids(&bot.owner_user_ids);
+            bot.owner_user_ids = haro_core::normalize_owner_user_ids(&bot.owner_user_ids);
             let old_bot = current.bots.iter().find(|b| b.id == bot.id);
             let legacy_single_channel_payload = bot.channels.is_empty()
                 && !bot.channels_initialized
@@ -1560,7 +1560,7 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
                 {
                     if let Some(p_ch) = prev_ch {
                         ch.secret = p_ch.secret.clone();
-                    } else if ch.id == wecom_core::PRIMARY_CHANNEL_ID && !prev.secret.is_empty() {
+                    } else if ch.id == haro_core::PRIMARY_CHANNEL_ID && !prev.secret.is_empty() {
                         ch.secret = prev.secret.clone();
                     }
                 }
@@ -1572,7 +1572,7 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
                 }
                 if let Some(p_ch) = prev_ch
                     && !p_ch.proxy_url.is_empty()
-                    && ch.proxy_url.trim() == wecom_core::redact_proxy_credentials(&p_ch.proxy_url)
+                    && ch.proxy_url.trim() == haro_core::redact_proxy_credentials(&p_ch.proxy_url)
                 {
                     ch.proxy_url = p_ch.proxy_url.clone();
                 }
@@ -1774,7 +1774,7 @@ fn summarize_message_preview(m: &Message) -> String {
     }
 }
 
-fn collect_bot_owner_dm_candidates(bot: &wecom_core::BotProfile, settings: &AppSettings) -> Vec<String> {
+fn collect_bot_owner_dm_candidates(bot: &haro_core::BotProfile, settings: &AppSettings) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     let super_admin_ids: std::collections::HashSet<&str> = bot
         .permission_groups
@@ -1906,7 +1906,7 @@ async fn get_sessions_page(
                     )
                 } else {
                     let owner_dm = s.chat_type == ChatType::Dm
-                        && (wecom_core::is_desktop_dm_session_key(&s.session_key)
+                        && (haro_core::is_desktop_dm_session_key(&s.session_key)
                             || settings.is_owner_any(&s.chat_id));
                     let eff_tier = if owner_dm {
                         TrustTier::Owner
@@ -1959,10 +1959,10 @@ async fn get_sessions_page(
                     .get(&s.session_key)
                     .cloned()
                     .unwrap_or_else(|| {
-                        if wecom_core::is_desktop_dm_session_key(&s.session_key) {
+                        if haro_core::is_desktop_dm_session_key(&s.session_key) {
                             "desktop".to_string()
                         } else if let Some(inferred) =
-                            wecom_core::infer_channel_kind_from_session_key(&s.session_key)
+                            haro_core::infer_channel_kind_from_session_key(&s.session_key)
                         {
                             inferred.as_str().to_string()
                         } else {
@@ -2044,7 +2044,7 @@ async fn get_sessions_page(
                         "last_message_preview": "暂未有历史对话",
                         "last_message_at": 0,
                         "last_message_sender": "",
-                        "channel": wecom_core::infer_channel_kind_from_session_key(&sk)
+                        "channel": haro_core::infer_channel_kind_from_session_key(&sk)
                             .map(|k| k.as_str())
                             .unwrap_or("wecom"),
                         "is_virtual": true,
@@ -2057,10 +2057,10 @@ async fn get_sessions_page(
             // 纯本地无渠道机器人或尚未配置外部主人时，自动置顶专属本地直聊会话（desktop_dm:<bot_id>），新建即可开聊
             let has_owner_dm_after = rows.iter().any(|(is_owner, _, _, _)| *is_owner);
             if !has_owner_dm_after {
-                let sk = wecom_core::desktop_dm_session_key(&bot.id);
+                let sk = haro_core::desktop_dm_session_key(&bot.id);
                 if !seen_keys.contains(&sk) {
                     seen_keys.insert(sk.clone());
-                    let chat_id = wecom_core::desktop_dm_chat_id(&bot.id);
+                    let chat_id = haro_core::desktop_dm_chat_id(&bot.id);
                     let display = resolve_user_display_name(
                         &chat_id,
                         None,
@@ -2490,7 +2490,7 @@ async fn get_message_image(
 
     let blocked_roots = task_image_blocked_roots(&st);
     let loaded = tokio::task::spawn_blocking(move || {
-        wecom_channel::validate_image_path_and_load(&image_path, &blocked_roots)
+        haro_channels::validate_image_path_and_load(&image_path, &blocked_roots)
     })
     .await;
 
@@ -2527,14 +2527,14 @@ async fn update_session(
         return err(404, "未找到该会话");
     };
     let mut settings = st.store.load_settings();
-    if wecom_core::is_desktop_dm_session_key(&existing.session_key)
+    if haro_core::is_desktop_dm_session_key(&existing.session_key)
         && req.reply_mode == Some(ReplyMode::Silent)
     {
         return err(400, "应用内本地直聊窗口固定为主人直通，不支持设为静默观察");
     }
     if req.trust_tier == Some(TrustTier::Owner)
         && (existing.chat_type != ChatType::Dm
-            || (!wecom_core::is_desktop_dm_session_key(&existing.session_key)
+            || (!haro_core::is_desktop_dm_session_key(&existing.session_key)
                 && !settings.is_owner_any(&existing.chat_id)))
     {
         return err(400, "仅主人账号的私聊窗口可设置为 owner 最高权限");
@@ -2643,7 +2643,7 @@ async fn update_contact(
         let sk = format!("group:{cid}");
         let sess = st.store.get_session(&sk);
         sess.map(|s| resolve_session_display_name(&s, None, &settings))
-            .unwrap_or_else(|| wecom_core::friendly_masked_group_label(cid, TrustTier::Internal))
+            .unwrap_or_else(|| haro_core::friendly_masked_group_label(cid, TrustTier::Internal))
     } else {
         resolve_user_display_name(cid, None, None, None, &settings)
     };
@@ -2863,11 +2863,11 @@ struct TaskImageQuery {
 }
 
 pub(crate) fn task_image_blocked_roots(st: &AppState) -> Vec<PathBuf> {
-    let mut roots = wecom_core::resolve_runtime_paths().sensitive_roots();
+    let mut roots = haro_core::resolve_runtime_paths().sensitive_roots();
     roots.push(st.memory.memory_path().to_path_buf());
     roots.push(st.memory.backup_path());
     if let Some(ref vroot) = st.vault_root {
-        roots.extend(wecom_core::VaultPaths::from_root(vroot).sensitive_roots());
+        roots.extend(haro_core::VaultPaths::from_root(vroot).sensitive_roots());
     } else {
         for sensitive_item in [
             "state.db",
@@ -2890,11 +2890,11 @@ fn load_validated_task_images(
     task: &Task,
     settings: &AppSettings,
     blocked_roots: &[PathBuf],
-) -> Vec<wecom_channel::ValidatedImage> {
+) -> Vec<haro_channels::ValidatedImage> {
     collect_task_image_paths(task, settings, 12)
         .into_iter()
         .filter_map(|p| {
-            wecom_channel::validate_image_path_and_load(&p.to_string_lossy(), blocked_roots).ok()
+            haro_channels::validate_image_path_and_load(&p.to_string_lossy(), blocked_roots).ok()
         })
         .collect()
 }
@@ -2971,7 +2971,7 @@ async fn get_task_image(
 }
 
 fn validate_open_workspace_dir(raw_path: &str, blocked_roots: &[PathBuf]) -> Result<PathBuf> {
-    let expanded = wecom_hub::worker_pool::expand_tilde(raw_path);
+    let expanded = haro_hub::worker_pool::expand_tilde(raw_path);
     let trimmed = expanded.trim();
     if trimmed.is_empty() {
         anyhow::bail!("400:任务目录为空");
@@ -3062,7 +3062,7 @@ fn picker_prompt_for_target(target: Option<&str>) -> &'static str {
 
 fn resolve_picker_initial_dir(raw: Option<&str>, fallback_home: Option<&str>) -> Option<PathBuf> {
     if let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) {
-        let expanded = wecom_hub::worker_pool::expand_tilde(r);
+        let expanded = haro_hub::worker_pool::expand_tilde(r);
         let p = Path::new(&expanded);
         if p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir)) {
             let mut cur: Option<&Path> = Some(p);
@@ -3218,7 +3218,7 @@ async fn pick_directory(Json(req): Json<PickDirectoryReq>) -> Json<Value> {
     #[cfg(target_os = "macos")]
     {
         let prompt_text = picker_prompt_for_target(req.target.as_deref());
-        let home_env = wecom_core::host_home_dir().map(|p| p.to_string_lossy().to_string());
+        let home_env = haro_core::host_home_dir().map(|p| p.to_string_lossy().to_string());
         let initial_dir =
             resolve_picker_initial_dir(req.initial_path.as_deref(), home_env.as_deref());
         match pick_directory_macos(prompt_text, initial_dir.as_deref()).await {
@@ -3230,7 +3230,7 @@ async fn pick_directory(Json(req): Json<PickDirectoryReq>) -> Json<Value> {
     #[cfg(target_os = "windows")]
     {
         let prompt_text = picker_prompt_for_target(req.target.as_deref());
-        let home_env = wecom_core::host_home_dir().map(|p| p.to_string_lossy().to_string());
+        let home_env = haro_core::host_home_dir().map(|p| p.to_string_lossy().to_string());
         let initial_dir =
             resolve_picker_initial_dir(req.initial_path.as_deref(), home_env.as_deref());
         match pick_directory_windows(prompt_text, initial_dir.as_deref()).await {
@@ -3912,11 +3912,11 @@ async fn hub_set_contact_alias(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wecom_hub::HeuristicOnlyDistiller;
+    use haro_hub::HeuristicOnlyDistiller;
 
     fn test_app_state() -> (AppState, PathBuf) {
         let tmp = std::env::temp_dir().join(format!(
-            "wecom-server-test-{}",
+            "haro-server-test-{}",
             Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -3948,8 +3948,8 @@ mod tests {
             evolution.clone(),
             bus.clone(),
         );
-        let archive_sync = wecom_hub::ArchiveSyncService::new(store.clone(),registry.clone(),workers.clone(),bus.clone());
-        let maintenance = wecom_hub::SpaceGovernanceService::new(
+        let archive_sync = haro_hub::ArchiveSyncService::new(store.clone(),registry.clone(),workers.clone(),bus.clone());
+        let maintenance = haro_hub::SpaceGovernanceService::new(
             store.clone(),
             workers.clone(),
             archive_sync.clone(),
@@ -3986,7 +3986,7 @@ mod tests {
         let (gate, wait) = tokio::sync::oneshot::channel();
         state.inbound_order.lock().unwrap().insert(key, (Uuid::new_v4(), wait));
         let mut msg = InboundMessage {
-            images: vec![wecom_core::IncomingImage {
+            images: vec![haro_core::IncomingImage {
                 url: "http://127.0.0.1/private".into(), key: Some("secret".into()), quoted: false,
             }],
             direct_sent_ms: None, msg_uid: "first".into(), channel: "wecom".into(),
@@ -4017,7 +4017,7 @@ mod tests {
         assert!(first.id < second.id);
         assert_eq!(first.msg_type, "mixed");
         assert_eq!(second.msg_type, "text");
-        assert!(wecom_channel::incoming::hint(&first).contains("信任范围"));
+        assert!(haro_channels::incoming::hint(&first).contains("信任范围"));
         assert!(!format!("{first:?}").contains("secret"));
         assert!(!format!("{first:?}").contains("127.0.0.1"));
         std::fs::remove_dir_all(tmp).unwrap();
@@ -4152,8 +4152,8 @@ mod tests {
     async fn hub_send_image_and_preview_endpoint_work_end_to_end() {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMsg;
-        use wecom_channel::{wecom::WeComChannel, ChannelAdapter, InboundCallback};
-        use wecom_core::{BotProfile, ChannelKind, HarnessKind};
+        use haro_channels::{wecom::WeComChannel, ChannelAdapter, InboundCallback};
+        use haro_core::{BotProfile, ChannelKind, HarnessKind};
 
         let (state, tmp) = test_app_state();
         state
@@ -4248,7 +4248,7 @@ mod tests {
         state.store.save_settings(&img_cfg).unwrap();
         state
             .channels
-            .register_wecom_channel("bot-e2e", Some("dm:mafty_real"), ch.clone());
+            .register_haro_channels("bot-e2e", Some("dm:mafty_real"), ch.clone());
 
         // 2. 启动本地 Axum Hub 服务
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4359,7 +4359,7 @@ mod tests {
                 "进行中的中枢改造",
                 "修改代码",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 hub_repo.to_str().unwrap(),
                 "dm:mafty",
                 "running",
@@ -4424,7 +4424,7 @@ mod tests {
                 "进行中任务",
                 "执行检查",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 task_ws.to_str().unwrap(),
                 "dm:mafty",
                 "running",
@@ -4438,7 +4438,7 @@ mod tests {
                 "已完成带图任务",
                 "画草图",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 task_ws.to_str().unwrap(),
                 "dm:mafty",
                 "done",
@@ -4459,7 +4459,7 @@ mod tests {
                 "异常可重试任务",
                 "重新核对一下",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 task_ws.to_str().unwrap(),
                 "dm:mafty",
                 "failed",
@@ -4473,7 +4473,7 @@ mod tests {
                 "待拍板高危操作",
                 "准备发布",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 task_ws.to_str().unwrap(),
                 "dm:mafty",
                 "waiting_approval",
@@ -4816,8 +4816,8 @@ mod tests {
     #[tokio::test]
     async fn api_state_uses_cached_probes_without_spawning_heavy_probe_and_batches_enrichment() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use wecom_core::{HarnessInfo, HarnessKind};
-        use wecom_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
+        use haro_core::{HarnessInfo, HarnessKind};
+        use haro_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
 
         struct ProbeCountingHarness {
             heavy: Arc<AtomicUsize>,
@@ -5135,17 +5135,17 @@ mod tests {
             BotProfile {
                 id: "bot-haro".into(),
                 name: "哈罗".into(),
-                channel: wecom_core::ChannelKind::WeCom,
+                channel: haro_core::ChannelKind::WeCom,
                 enabled: true,
                 app_id: "id1".into(),
                 secret: "sec1".into(),
                 owner_user_ids: vec!["mafty".into()],
-                orchestrator_harness: wecom_core::HarnessKind::Antigravity,
+                orchestrator_harness: haro_core::HarnessKind::Antigravity,
                 orchestrator_model: None,
                 orchestrator_reasoning_effort: None,
                 workspace_root: String::new(),
                 orchestrator_workspace: "/tmp".into(),
-                default_worker_harness: wecom_core::HarnessKind::Antigravity,
+                default_worker_harness: haro_core::HarnessKind::Antigravity,
                 default_worker_model: None,
                 default_worker_reasoning_effort: None,
                 tasks_workspace_root: "/tmp".into(),
@@ -5158,17 +5158,17 @@ mod tests {
             BotProfile {
                 id: "bot-ops".into(),
                 name: "运维助手".into(),
-                channel: wecom_core::ChannelKind::WeCom,
+                channel: haro_core::ChannelKind::WeCom,
                 enabled: true,
                 app_id: "id2".into(),
                 secret: "sec2".into(),
                 owner_user_ids: vec!["mafty".into()],
-                orchestrator_harness: wecom_core::HarnessKind::Codex,
+                orchestrator_harness: haro_core::HarnessKind::Codex,
                 orchestrator_model: None,
                 orchestrator_reasoning_effort: None,
                 workspace_root: String::new(),
                 orchestrator_workspace: "/tmp".into(),
-                default_worker_harness: wecom_core::HarnessKind::Codex,
+                default_worker_harness: haro_core::HarnessKind::Codex,
                 default_worker_model: None,
                 default_worker_reasoning_effort: None,
                 tasks_workspace_root: "/tmp".into(),
@@ -5581,7 +5581,7 @@ mod tests {
         let uniq = Uuid::new_v4().simple().to_string();
         let tmp = std::env::temp_dir().join(format!("haro-vault-srv-{uniq}"));
         let vault_root = tmp.join("haro");
-        let vault = wecom_core::VaultPaths::from_root(&vault_root);
+        let vault = haro_core::VaultPaths::from_root(&vault_root);
         vault.ensure_layout().unwrap();
 
         let state = AppState::bootstrap(vault.data_dir()).unwrap();
@@ -5619,8 +5619,8 @@ mod tests {
 
     #[tokio::test]
     async fn harnesses_bot_save_and_hub_spawn_support_model_and_effort_end_to_end() {
-        use wecom_core::{EffortOption, HarnessInfo, HarnessKind, ModelOption};
-        use wecom_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
+        use haro_core::{EffortOption, HarnessInfo, HarnessKind, ModelOption};
+        use haro_harness::{Harness, TurnHooks, TurnRequest, TurnResult};
 
         struct MockCatalogHarness;
 
@@ -6113,10 +6113,10 @@ mod tests {
 
         // 2. /api/bots/save 拦截群聊绑定超级管理员（400）
         let mut bad_bot = state.store.load_settings().bots[0].clone();
-        bad_bot.channels[0].window_configs.push(wecom_core::ChannelWindowConfig {
+        bad_bot.channels[0].window_configs.push(haro_core::ChannelWindowConfig {
             session_key: "group:wr_ops_1".into(),
             reply_mode: Some(ReplyMode::MentionOnly),
-            permission_group_id: Some(wecom_core::SUPER_ADMIN_GROUP_ID.into()),
+            permission_group_id: Some(haro_core::SUPER_ADMIN_GROUP_ID.into()),
         });
         let bad_save: Value = client
             .post(format!("{base}/api/bots/save"))
@@ -6132,7 +6132,7 @@ mod tests {
 
         // 3. 正常保存自定义权限组与群聊只读绑定，验证同步到 chat_sessions
         let mut good_bot = state.store.load_settings().bots[0].clone();
-        good_bot.permission_groups.push(wecom_core::BotPermissionGroup {
+        good_bot.permission_groups.push(haro_core::BotPermissionGroup {
             id: "pg_ops_ro".into(),
             name: "运维只读组".into(),
             is_super_admin: false,
@@ -6141,7 +6141,7 @@ mod tests {
             custom_rules: vec!["只能查日志，禁止改任何代码".into()],
             description: "只读查日志".into(),
         });
-        good_bot.channels[0].window_configs.push(wecom_core::ChannelWindowConfig {
+        good_bot.channels[0].window_configs.push(haro_core::ChannelWindowConfig {
             session_key: "group:wr_ops_1".into(),
             reply_mode: Some(ReplyMode::Silent),
             permission_group_id: Some("pg_ops_ro".into()),
@@ -6169,7 +6169,7 @@ mod tests {
             .unwrap()
             .entry("group:wr_ops_1".into())
             .or_default()
-            .push(wecom_hub::SessionTurnLease {
+            .push(haro_hub::SessionTurnLease {
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,
@@ -6185,7 +6185,7 @@ mod tests {
             .unwrap()
             .entry("dm:wo_boss_1".into())
             .or_default()
-            .push(wecom_hub::SessionTurnLease {
+            .push(haro_hub::SessionTurnLease {
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,
@@ -6554,7 +6554,7 @@ mod tests {
                 .unwrap();
             if let Some(ch) = lab.channels.first_mut() {
                 ch.window_configs.retain(|w| w.session_key != "dm:wo_owner_1");
-                ch.window_configs.push(wecom_core::ChannelWindowConfig {
+                ch.window_configs.push(haro_core::ChannelWindowConfig {
                     session_key: "dm:wo_owner_1".into(),
                     permission_group_id: Some(non_admin_gid),
                     reply_mode: Some(ReplyMode::Silent),
@@ -6695,20 +6695,20 @@ mod tests {
         settings.ensure_bots();
         let mut bot = settings.bots[0].clone();
         let raw_token = "7123456789:AAHVerySecretTestToken_9876";
-        bot.channels.push(wecom_core::BotChannelConfig {
+        bot.channels.push(haro_core::BotChannelConfig {
             id: "ch_tg_1".into(),
             name: "Telegram · 随身助手".into(),
-            channel: wecom_core::ChannelKind::Telegram,
+            channel: haro_core::ChannelKind::Telegram,
             enabled: false,
             app_id: String::new(),
             secret: raw_token.into(),
             proxy_url: "socks5://127.0.0.1:1080".into(),
             bot_username: "@haro_tg_bot".into(),
-            default_permission_group_id: wecom_core::GUEST_GROUP_ID.into(),
-            window_configs: vec![wecom_core::ChannelWindowConfig {
+            default_permission_group_id: haro_core::GUEST_GROUP_ID.into(),
+            window_configs: vec![haro_core::ChannelWindowConfig {
                 session_key: "dm:987654321".into(),
                 reply_mode: Some(ReplyMode::Auto),
-                permission_group_id: Some(wecom_core::SUPER_ADMIN_GROUP_ID.into()),
+                permission_group_id: Some(haro_core::SUPER_ADMIN_GROUP_ID.into()),
             }],
         });
 
@@ -6949,10 +6949,10 @@ mod tests {
         settings.bots[0].owner_user_ids = vec!["wo_boss".into()];
         settings.bots[0].channels[0].app_id = "aib_main".into();
         settings.bots[0].channels[0].secret = "sec_main_keep".into();
-        settings.bots[0].channels[0].window_configs.push(wecom_core::ChannelWindowConfig {
+        settings.bots[0].channels[0].window_configs.push(haro_core::ChannelWindowConfig {
             session_key: "dm:wo_boss".into(),
             reply_mode: Some(ReplyMode::Auto),
-            permission_group_id: Some(wecom_core::SUPER_ADMIN_GROUP_ID.into()),
+            permission_group_id: Some(haro_core::SUPER_ADMIN_GROUP_ID.into()),
         });
         settings.bots[0].validate_and_normalize_channels_and_permissions().unwrap();
         settings.sync_runtime_from_primary_bot();
@@ -7136,7 +7136,7 @@ mod tests {
             if let Some(ch) = primary.channels.first_mut()
                 && !ch.window_configs.iter().any(|w| w.session_key == format!("dm:{owner_uid}"))
             {
-                ch.window_configs.push(wecom_core::ChannelWindowConfig {
+                ch.window_configs.push(haro_core::ChannelWindowConfig {
                     session_key: format!("dm:{owner_uid}"),
                     reply_mode: None,
                     permission_group_id: Some("super_admin".into()),
@@ -7342,7 +7342,7 @@ mod tests {
 
     #[tokio::test]
     async fn task_resume_endpoint_enforces_local_auth_and_hub_tool_enforces_permissions() {
-        use wecom_core::HarnessKind;
+        use haro_core::HarnessKind;
 
         let tmp = std::env::temp_dir().join(format!("haro-srv-resume-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();

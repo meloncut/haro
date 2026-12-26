@@ -283,7 +283,7 @@ fn is_sensitive_path(path: &Path, extra_blocked_roots: &[PathBuf]) -> bool {
         }
     }
 
-    if let Some(home_path) = wecom_core::host_home_dir() {
+    if let Some(home_path) = haro_core::host_home_dir() {
         const HOME_BLOCKED: &[&str] = &[
             ".ssh",
             ".gnupg",

@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/harness",
-    "crates/wecom",
+    "crates/channels",
     "crates/hub",
     "crates/server",
     "crates/desktop",
@@ -34,8 +34,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
-wecom-core = { path = "crates/core" }
-wecom-harness = { path = "crates/harness" }
-wecom-channel = { path = "crates/wecom" }
-wecom-hub = { path = "crates/hub" }
-wecom-server = { path = "crates/server" }
+haro-core = { path = "crates/core" }
+haro-harness = { path = "crates/harness" }
+haro-channels = { path = "crates/channels" }
+haro-hub = { path = "crates/hub" }
+haro-server = { path = "crates/server" }

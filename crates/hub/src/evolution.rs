@@ -13,12 +13,12 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 use uuid::Uuid;
-use wecom_core::catalog::EpicSummaryWriteOutcome;
-use wecom_core::{
+use haro_core::catalog::EpicSummaryWriteOutcome;
+use haro_core::{
     normalize_skill_name, validate_skill_markdown, validate_skill_name, EventBus, MemorySection,
     MemoryStore, SkillCandidate, Store, Task,
 };
-use wecom_harness::{claude_binary_path, codex_binary_path, spawn_stderr_drain_bounded};
+use haro_harness::{claude_binary_path, codex_binary_path, spawn_stderr_drain_bounded};
 
 const REFLECTION_SCHEMA_JSON: &str = r#"{
   "type": "object",
@@ -1655,8 +1655,8 @@ mod tests {
         assert_eq!(cand.skill_name, "check-refund-timeout");
 
         // 记忆确实落入内部协作段，且外部客户不可见
-        assert!(memory.read_for_tier(wecom_core::TrustTier::Internal).contains("回调队列"));
-        assert!(!memory.read_for_tier(wecom_core::TrustTier::External).contains("回调队列"));
+        assert!(memory.read_for_tier(haro_core::TrustTier::Internal).contains("回调队列"));
+        assert!(!memory.read_for_tier(haro_core::TrustTier::External).contains("回调队列"));
 
         // 在线改名 + 微调并批准安装，核对 installed_path
         let edited = evo
@@ -1751,7 +1751,7 @@ mod tests {
             title: "检查服务发布后状态".into(),
             prompt: "请逐步检查测试环境接口、日志和数据库迁移状态，整理排查步骤".into(),
             visibility: "owner_only".into(),
-            worker_engine: wecom_core::HarnessKind::Antigravity,
+            worker_engine: haro_core::HarnessKind::Antigravity,
             worker_model: None,
             worker_reasoning_effort: None,
             worker_session_id: None,
@@ -1991,8 +1991,8 @@ PY
         assert!(res.memory_updated);
         assert!(res.lesson.contains("/Users/mafty/code-repos"));
         assert_eq!(res.memory_section, "owner_only");
-        assert!(memory.read_for_tier(wecom_core::TrustTier::Owner).contains("/Users/mafty/code-repos"));
-        assert!(!memory.read_for_tier(wecom_core::TrustTier::External).contains("/Users/mafty/code-repos"));
+        assert!(memory.read_for_tier(haro_core::TrustTier::Owner).contains("/Users/mafty/code-repos"));
+        assert!(!memory.read_for_tier(haro_core::TrustTier::External).contains("/Users/mafty/code-repos"));
 
         // 3. 含真敏感密钥与目录混合时，密钥仍必须脱敏
         let mock2 = Arc::new(MockDistiller {
@@ -2014,9 +2014,9 @@ PY
             .await
             .unwrap();
         assert!(res2.privacy_redacted);
-        assert!(mem2.read_for_tier(wecom_core::TrustTier::Internal).contains("/Users/mafty/code-repos"));
+        assert!(mem2.read_for_tier(haro_core::TrustTier::Internal).contains("/Users/mafty/code-repos"));
         assert!(!mem2.read_raw().contains("sk-secret1234567890abcd"));
-        assert!(!mem2.read_for_tier(wecom_core::TrustTier::External).contains("/Users/mafty/code-repos"));
+        assert!(!mem2.read_for_tier(haro_core::TrustTier::External).contains("/Users/mafty/code-repos"));
 
         let _ = std::fs::remove_dir_all(tmp);
         let _ = std::fs::remove_dir_all(tmp2);
@@ -2092,7 +2092,7 @@ PY
                 "完成内层凝练开发",
                 "实现史诗结单自动凝练与乐观锁重试合并",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 &tmp.to_string_lossy(),
                 "dm:mafty",
                 "done",
@@ -2147,7 +2147,7 @@ PY
         // 人工编辑之后，新结单任务触发凝练时不得粗暴覆盖
         store
             .catalog_command(
-                wecom_core::TrustTier::Owner,
+                haro_core::TrustTier::Owner,
                 "update-epic",
                 &serde_json::json!({
                     "request_id": "req-manual-guard-evo",
@@ -2163,7 +2163,7 @@ PY
                 "补充测试",
                 "补齐全部边界回归测试",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 &tmp.to_string_lossy(),
                 "dm:mafty",
                 "done",
@@ -2226,7 +2226,7 @@ PY
         let (evo, store, _mem, tmp) = setup_evo(Arc::new(PublicPathDistiller));
         let created = store
             .catalog_command(
-                wecom_core::TrustTier::Owner,
+                haro_core::TrustTier::Owner,
                 "create-epic",
                 &serde_json::json!({
                     "request_id": "req-pub-epic",
@@ -2245,7 +2245,7 @@ PY
                 "整理公开 FAQ",
                 "整理客户常见疑问",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 "/Users/mafty/code-repos/crmapi",
                 "grp:cust1",
                 "done",
@@ -2314,7 +2314,7 @@ PY
                 "调整部署脚本",
                 "从 main 分支切出工作区修改打包脚本",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 &tmp.to_string_lossy(),
                 "dm:mafty",
                 "done",
@@ -2361,7 +2361,7 @@ PY
                 "排查测试 ES 检索异常",
                 "通过 SSH 登录测试环境核对 ES 索引并分析原因",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 &tmp.to_string_lossy(),
                 "dm:mafty",
                 "cancelled",
@@ -2393,7 +2393,7 @@ PY
                 "检查构建日志",
                 "看一眼刚跑的编译任务状态",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 &tmp.to_string_lossy(),
                 "dm:mafty",
                 "cancelled",

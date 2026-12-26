@@ -1,5 +1,5 @@
 use std::{path::Path, time::Instant};
-use wecom_core::{Store, TrustTier, catalog::CatalogQuery};
+use haro_core::{Store, TrustTier, catalog::CatalogQuery};
 fn main() -> anyhow::Result<()> {
     let path = std::env::args().nth(1).expect("请传基准测试副本");
     anyhow::ensure!(path.contains("benchmark"), "只允许基准测试副本");

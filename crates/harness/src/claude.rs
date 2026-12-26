@@ -11,12 +11,12 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use wecom_core::{
+use haro_core::{
     sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption,
 };
 
 pub fn claude_binary_path() -> Option<PathBuf> {
-    let home = wecom_core::host_home_dir_string();
+    let home = haro_core::host_home_dir_string();
     let local_bin = PathBuf::from(home)
         .join(".local")
         .join("bin")
@@ -372,7 +372,7 @@ impl ClaudeCodeHarness {
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| wecom_core::host_home_dir().unwrap_or_default().join(".claude"))
+            .unwrap_or_else(|| haro_core::host_home_dir().unwrap_or_default().join(".claude"))
     }
 
     fn read_catalog(&self) -> ClaudeModelCatalog {
@@ -393,8 +393,8 @@ impl ClaudeCodeHarness {
             .env_remove("WECOM_HUB_MCP_SOCK")
             .env_remove("WECOM_HUB_TURN_TOKEN")
             .current_dir(&req.workspace_path);
-        let ssh_env = wecom_core::resolve_active_ssh_env();
-        wecom_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
+        let ssh_env = haro_core::resolve_active_ssh_env();
+        haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         cmd.arg("-p")
             .arg(prompt_text)
             .arg("--output-format")

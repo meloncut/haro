@@ -2,7 +2,7 @@
 //! A model turn never receives a decision capability.
 use super::*;
 use chrono::Utc;
-use wecom_core::{Approval, ChannelKind, SUPER_ADMIN_GROUP_ID};
+use haro_core::{Approval, ChannelKind, SUPER_ADMIN_GROUP_ID};
 
 const REVIEW_MS: i64 = 300_000;
 const MESSAGE_MS: i64 = 90_000;

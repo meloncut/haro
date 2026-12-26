@@ -4,7 +4,7 @@ use chrono::{NaiveDate, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use std::path::Path;
 use std::time::Instant;
-use wecom_core::Store;
+use haro_core::Store;
 
 fn explain_plan(db_path: &Path, sql: &str) -> Vec<String> {
     let conn = Connection::open(db_path).unwrap();

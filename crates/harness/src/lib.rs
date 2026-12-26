@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::ChildStderr;
-use wecom_core::{HarnessInfo, HarnessKind};
+use haro_core::{HarnessInfo, HarnessKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnRole {
@@ -368,7 +368,7 @@ mod tests {
     async fn cached_probes_uses_fast_path_without_spawning_heavy_probe() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use wecom_core::{HarnessInfo, HarnessKind};
+        use haro_core::{HarnessInfo, HarnessKind};
 
         struct CountingHarness {
             heavy: Arc<AtomicUsize>,

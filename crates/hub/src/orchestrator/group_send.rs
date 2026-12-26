@@ -1,5 +1,5 @@
 use super::*;
-use wecom_core::ChannelKind;
+use haro_core::ChannelKind;
 
 impl Orchestrator {
     pub(super) fn group_owner(
@@ -85,12 +85,12 @@ impl Orchestrator {
     }
 
     pub(super) fn group_image_roots(&self) -> Vec<std::path::PathBuf> {
-        let mut roots = wecom_core::resolve_runtime_paths().sensitive_roots();
+        let mut roots = haro_core::resolve_runtime_paths().sensitive_roots();
         if let Some(v) = self
             .memory
             .memory_path()
             .parent()
-            .and_then(wecom_core::VaultPaths::detect_from_data_dir)
+            .and_then(haro_core::VaultPaths::detect_from_data_dir)
         {
             roots.extend(v.sensitive_roots());
         }
@@ -201,7 +201,7 @@ impl Orchestrator {
             let raw = path.to_owned();
             Some(
                 tokio::task::spawn_blocking(move || {
-                    wecom_channel::validate_image_path_and_load(&raw, &roots)
+                    haro_channels::validate_image_path_and_load(&raw, &roots)
                 })
                 .await?
                 .map_err(|_| anyhow!("400:图片路径、大小或格式未通过安全检查"))?,
@@ -379,7 +379,7 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wecom_channel::{ChannelAdapter, InboundCallback, channel_runtime_key};
+    use haro_channels::{ChannelAdapter, InboundCallback, channel_runtime_key};
     struct Fake(Mutex<Vec<String>>, Arc<Store>, AtomicBool);
     #[async_trait::async_trait]
     impl ChannelAdapter for Fake {

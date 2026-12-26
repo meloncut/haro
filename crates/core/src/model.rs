@@ -447,7 +447,7 @@ pub struct Contact {
     #[serde(default)]
     pub note: String,
     #[serde(default)]
-    pub source: String, // "manual" | "wecom_api" | "wecom_channel"
+    pub source: String, // "manual" | "wecom_api" | "haro_channels"
     pub updated_at: i64,
 }
 

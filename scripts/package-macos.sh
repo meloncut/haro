@@ -8,8 +8,8 @@ BUNDLE_DIR="$ROOT_DIR/target/release/bundle/macos"
 APP_NAME="Haro.app"
 APP_PATH="$BUNDLE_DIR/$APP_NAME"
 INSTALL_PATH="/Applications/$APP_NAME"
-BINARY_SRC="$ROOT_DIR/target/release/wecom-desktop"
-MCP_SRC="$ROOT_DIR/target/release/wecom-hub-mcp"
+BINARY_SRC="$ROOT_DIR/target/release/haro-desktop"
+MCP_SRC="$ROOT_DIR/target/release/haro-mcp"
 
 INSTALL_TO_APPS=1
 SKIP_BUILD=0
@@ -100,10 +100,10 @@ STAGE_DIR="$(mktemp -d /tmp/HaroBundle.XXXXXX)"
 STAGE_APP="$STAGE_DIR/$APP_NAME"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 
-cp "$BINARY_SRC" "$STAGE_APP/Contents/MacOS/wecom-desktop"
-chmod +x "$STAGE_APP/Contents/MacOS/wecom-desktop"
-cp "$MCP_SRC" "$STAGE_APP/Contents/MacOS/wecom-hub-mcp"
-chmod +x "$STAGE_APP/Contents/MacOS/wecom-hub-mcp"
+cp "$BINARY_SRC" "$STAGE_APP/Contents/MacOS/haro-desktop"
+chmod +x "$STAGE_APP/Contents/MacOS/haro-desktop"
+cp "$MCP_SRC" "$STAGE_APP/Contents/MacOS/haro-mcp"
+chmod +x "$STAGE_APP/Contents/MacOS/haro-mcp"
 cp "$ICONS_DIR/icon.icns" "$STAGE_APP/Contents/Resources/icon.icns"
 printf 'APPL????' > "$STAGE_APP/Contents/PkgInfo"
 
@@ -117,11 +117,11 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key>
   <string>Haro</string>
   <key>CFBundleExecutable</key>
-  <string>wecom-desktop</string>
+  <string>haro-desktop</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>com.mafty.wecom-digital-employee</string>
+  <string>io.haro.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>

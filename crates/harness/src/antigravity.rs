@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tracing::warn;
-use wecom_core::{
+use haro_core::{
     sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption,
 };
 
@@ -22,18 +22,18 @@ const SCRUBBED_ANTIGRAVITY_ENV_KEYS: &[&str] = &[
 ];
 
 pub fn default_projects_dir() -> Option<PathBuf> {
-    let home = wecom_core::host_home_dir()?;
+    let home = haro_core::host_home_dir()?;
     Some(home.join(".gemini/config/projects"))
 }
 
 fn expand_tilde_path(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if raw == "~" {
-        if let Some(home) = wecom_core::host_home_dir() {
+        if let Some(home) = haro_core::host_home_dir() {
             return home;
         }
     } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
-        && let Some(home) = wecom_core::host_home_dir()
+        && let Some(home) = haro_core::host_home_dir()
     {
         return home.join(rest);
     }
@@ -996,7 +996,7 @@ impl Default for AntigravityHarness {
 
 impl AntigravityHarness {
     pub fn new() -> Self {
-        let home = wecom_core::host_home_dir_string();
+        let home = haro_core::host_home_dir_string();
         let app_data = std::env::var("ANTIGRAVITY_APP_DATA_DIR")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -1054,11 +1054,11 @@ impl AntigravityHarness {
         self
     }
 
-    fn expected_wecom_hub_mcp_command(&self) -> Option<PathBuf> {
+    fn expected_haro_hub_mcp_command(&self) -> Option<PathBuf> {
         let config_path = if let Some(ref p) = self.mcp_config_override {
             p.clone()
         } else {
-            let home = wecom_core::host_home_dir()?;
+            let home = haro_core::host_home_dir()?;
             let primary = home.join(".gemini/config/mcp_config.json");
             if primary.is_file() {
                 primary
@@ -1097,7 +1097,7 @@ impl AntigravityHarness {
             )
             .await
             .map_err(|e| anyhow!("GetMcpServerStates failed: {}", e.message))?;
-        Ok(wecom_core::mcp_schema::is_live_mcp_server_fresh(
+        Ok(haro_core::mcp_schema::is_live_mcp_server_fresh(
             &states,
             "wecom-hub",
             expected_cmd,
@@ -1109,7 +1109,7 @@ impl AntigravityHarness {
         if let Some(ref p) = self.agentapi_bin_override {
             return Some(p.clone());
         }
-        let home = wecom_core::host_home_dir_string();
+        let home = haro_core::host_home_dir_string();
         let default_bin = PathBuf::from(home)
             .join(".gemini")
             .join("antigravity")
@@ -1259,8 +1259,8 @@ impl AntigravityHarness {
         cmd.env_clear();
         cmd.envs(cleaned);
         cmd.env_remove("WECOM_HUB_TOKEN");
-        let ssh_env = wecom_core::resolve_active_ssh_env();
-        wecom_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
+        let ssh_env = haro_core::resolve_active_ssh_env();
+        haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         if let Some(pid) = explicit_project_id.map(str::trim).filter(|s| !s.is_empty()) {
             cmd.env("ANTIGRAVITY_PROJECT_ID", pid);
         }
@@ -2073,7 +2073,7 @@ impl Harness for AntigravityHarness {
         if self.ls_credentials().is_none() {
             return false;
         }
-        let expected_cmd = self.expected_wecom_hub_mcp_command();
+        let expected_cmd = self.expected_haro_hub_mcp_command();
         let need_force = force_refresh && {
             let guard = self.mcp_refresh_state.lock().unwrap();
             guard.refreshed_sig.as_deref() != Some(expected_sig)
@@ -4263,7 +4263,7 @@ mod tests {
                 ]
             }]
         });
-        let fresh_tools: Vec<Value> = wecom_core::mcp_schema::tools_schema()
+        let fresh_tools: Vec<Value> = haro_core::mcp_schema::tools_schema()
             .as_array()
             .unwrap()
             .iter()
@@ -4299,8 +4299,8 @@ mod tests {
         )
         .with_mcp_config_override(mcp_cfg.clone());
 
-        let sig = wecom_core::mcp_schema::capability_signature();
-        let required = wecom_core::mcp_schema::required_tool_names();
+        let sig = haro_core::mcp_schema::capability_signature();
+        let required = haro_core::mcp_schema::required_tool_names();
         assert!(harness.ensure_mcp_tools_fresh(&sig, &required, false).await);
         {
             let calls = ls_state.calls.lock().unwrap();
@@ -4339,7 +4339,7 @@ mod tests {
             None,
         )
         .with_mcp_config_override(mcp_cfg.clone());
-        let fresh_tools2: Vec<Value> = wecom_core::mcp_schema::tools_schema()
+        let fresh_tools2: Vec<Value> = haro_core::mcp_schema::tools_schema()
             .as_array()
             .unwrap()
             .iter()

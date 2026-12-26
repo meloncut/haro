@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
-use wecom_core::{ChatType, SpaceGovernanceSettings, TrustTier, catalog::CatalogQuery};
+use haro_core::{ChatType, SpaceGovernanceSettings, TrustTier, catalog::CatalogQuery};
 
 /// Marker attached only by the local Unix domain socket MCP listener (`0o600`).
 #[derive(Clone, Copy, Debug)]
@@ -243,9 +243,9 @@ async fn resource_image(State(st): State<AppState>, Query(q): Query<Resource>) -
     let store = st.store.clone();
     let blocked = crate::task_image_blocked_roots(&st);
     let rid = q.resource_id;
-    let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<wecom_channel::ValidatedImage> {
+    let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<haro_channels::ValidatedImage> {
         let path = store.catalog_resource_image_path(TrustTier::Owner, &rid)?;
-        wecom_channel::validate_image_path_and_load(&path.to_string_lossy(), &blocked)
+        haro_channels::validate_image_path_and_load(&path.to_string_lossy(), &blocked)
     })
     .await;
     match loaded {
@@ -641,7 +641,7 @@ pub(super) fn authorize_hub_tool(
             return false;
         }
         let settings = st.store.load_settings();
-        let bot = wecom_core::desktop_dm_bot_id(&sess.session_key)
+        let bot = haro_core::desktop_dm_bot_id(&sess.session_key)
             .map(str::to_string)
             .or_else(|| st.store.latest_session_bot_id(&sess.session_key))
             .and_then(|bid| settings.bots.iter().find(|b| b.id == bid).cloned())
@@ -668,14 +668,14 @@ pub(super) fn authorize_hub_tool(
         let Some(tok) = turn_token else {
             return false;
         };
-        return wecom_hub::verify_session_turn_lease(
+        return haro_hub::verify_session_turn_lease(
             &st.orchestrator.session_turn_leases(),
             &sess.session_key,
             Some(tok),
             require_owner,
             is_send_image,
         ) || (require_owner
-            && wecom_hub::verify_owner_turn_lease(
+            && haro_hub::verify_owner_turn_lease(
                 &st.orchestrator.owner_turn_leases(),
                 &sess.session_key,
                 Some(tok),
@@ -697,14 +697,14 @@ pub(super) fn authorize_hub_tool(
     };
 
     if sock_ext.is_some_and(|e| e.0) || is_windows_bridge {
-        return wecom_hub::verify_session_turn_lease(
+        return haro_hub::verify_session_turn_lease(
             &st.orchestrator.session_turn_leases(),
             &sess.session_key,
             turn_token,
             require_owner,
             is_send_image,
         ) || (require_owner
-            && wecom_hub::verify_owner_turn_lease(
+            && haro_hub::verify_owner_turn_lease(
                 &st.orchestrator.owner_turn_leases(),
                 &sess.session_key,
                 turn_token,
@@ -878,7 +878,7 @@ mod tests {
                 "最早任务",
                 "第一件事",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 "/tmp",
                 "dm:owner",
                 "done",
@@ -892,7 +892,7 @@ mod tests {
                 "较新任务",
                 "第二件事",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 "/tmp",
                 "dm:owner",
                 "done",
@@ -1099,7 +1099,7 @@ mod tests {
                 "历史测试",
                 "查",
                 "owner_only",
-                wecom_core::HarnessKind::Codex,
+                haro_core::HarnessKind::Codex,
                 "/tmp",
                 "dm:owner",
                 "done",
@@ -1159,7 +1159,7 @@ mod tests {
                 "较早任务",
                 "first",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 ws_old.to_str().unwrap(),
                 "dm:owner",
                 "done",
@@ -1173,7 +1173,7 @@ mod tests {
                 "最新任务",
                 "second",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 ws.to_str().unwrap(),
                 "dm:owner",
                 "running",
@@ -1315,7 +1315,7 @@ mod tests {
                 "排查长期高用量卡顿与异常隐患",
                 "p",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 "/tmp/40",
                 "dm:owner",
                 "done",
@@ -1331,7 +1331,7 @@ mod tests {
                 "优化后端防卡顿与增量读取稳态",
                 "p",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 "/tmp/41",
                 "dm:owner",
                 "done",
@@ -1347,7 +1347,7 @@ mod tests {
                 "优化前端分页检索并清理占位史诗",
                 "p",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 "/tmp/42",
                 "dm:owner",
                 "running",
@@ -1363,7 +1363,7 @@ mod tests {
                 "明天安排团建餐厅订座",
                 "p",
                 "owner_only",
-                wecom_core::HarnessKind::Antigravity,
+                haro_core::HarnessKind::Antigravity,
                 "/tmp/misc",
                 "dm:owner",
                 "queued",

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
-use wecom_core::AppSettings;
-use wecom_server::{serve_local, AppState};
+use haro_core::AppSettings;
+use haro_server::{serve_local, AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

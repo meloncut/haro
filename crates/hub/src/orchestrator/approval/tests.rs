@@ -1,7 +1,7 @@
 use super::*;
-use wecom_channel::{ChannelAdapter, InboundCallback, channel_runtime_key};
-use wecom_core::HarnessInfo;
-use wecom_harness::{Harness, TurnResult};
+use haro_channels::{ChannelAdapter, InboundCallback, channel_runtime_key};
+use haro_core::HarnessInfo;
+use haro_harness::{Harness, TurnResult};
 
 const MERGE: &str = "仓库：test/sample
 源分支：feature/mock
