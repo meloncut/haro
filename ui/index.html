@@ -346,7 +346,7 @@
                       <button id="btn-ch-tg-verify" type="button" class="ch-tg-verify-btn">测试连接</button>
                     </div>
                   </div>
-                  <div class="ch-tg-field-row">
+                  <div id="ch-tg-proxy-row" class="ch-tg-field-row">
                     <label class="ch-tg-field-label" for="ch-tg-proxy-input">代理地址（选填）</label>
                     <div class="ch-tg-input-group">
                       <input
@@ -1521,10 +1521,10 @@
       <div id="ch-modal-proxy-field" class="rule-modal-field hidden">
         <label class="rule-modal-label" for="ch-modal-proxy">代理地址（选填 · HTTP / HTTPS / SOCKS5）</label>
         <input id="ch-modal-proxy" type="text" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="留空自动沿用系统/环境代理，如 http://127.0.0.1:7890" />
-        <div class="ch-modal-tg-actions">
-          <button id="btn-ch-modal-tg-verify" type="button" class="ch-tg-verify-btn">测试连接</button>
-          <span id="ch-modal-tg-feedback" class="ch-modal-tg-feedback"></span>
-        </div>
+      </div>
+      <div id="ch-modal-verify-row" class="ch-modal-tg-actions hidden">
+        <button id="btn-ch-modal-tg-verify" type="button" class="ch-tg-verify-btn">测试连接</button>
+        <span id="ch-modal-tg-feedback" class="ch-modal-tg-feedback"></span>
       </div>
 
       <div class="rule-modal-toggle-row">

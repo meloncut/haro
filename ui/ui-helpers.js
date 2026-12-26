@@ -1120,7 +1120,7 @@
     });
 
     const rawChannels = Array.isArray(target.channels) ? target.channels : [];
-    const channelNames = { wecom: "企业微信", telegram: "Telegram", feishu: "飞书", dingtalk: "钉钉" };
+    const channelNames = { wecom: "企业微信", telegram: "Telegram", kook: "KOOK", feishu: "飞书", dingtalk: "钉钉" };
     const hasLegacyCredsOrOwners = Boolean(
       String(target.app_id || "").trim()
       || String(target.secret || "").trim()
@@ -1749,6 +1749,9 @@
     if (ch === "telegram" || ch === "tg" || sk.indexOf("dm:tg_") === 0 || sk.indexOf("group:tg_") === 0) {
       return "Telegram";
     }
+    if (ch === "kook" || ch === "kaiheila" || sk.indexOf("dm:kook_") === 0 || sk.indexOf("group:kook_") === 0) {
+      return "KOOK";
+    }
     if (ch === "feishu") {
       return "飞书";
     }
@@ -1782,8 +1785,11 @@
     if (!bare) {
       return "";
     }
-    if (String(channelKind || "").toLowerCase() === "telegram" && !/^tg_/i.test(bare) && /^-?\d+$/.test(bare)) {
+    const kindLower = String(channelKind || "").toLowerCase();
+    if (kindLower === "telegram" && !/^tg_/i.test(bare) && /^-?\d+$/.test(bare)) {
       bare = "tg_" + bare;
+    } else if (kindLower === "kook" && !/^kook_/i.test(bare) && /^\d+$/.test(bare)) {
+      bare = "kook_" + bare;
     }
     return prefix + ":" + bare;
   }

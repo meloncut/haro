@@ -1,0 +1,1153 @@
+use crate::{ChannelAdapter, ChannelRuntimeStatus, InboundCallback};
+use anyhow::{anyhow, bail, Result};
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::multipart::{Form, Part};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+use tracing::{info, warn};
+use wecom_core::{BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage};
+
+pub const DEFAULT_KOOK_API_BASE: &str = "https://www.kookapp.cn/api/v3";
+/// KOOK KMarkdown 单条消息上限约 5000 字符，预留余量在 4500 字符安全分段。
+pub const MAX_KOOK_MESSAGE_CHARS: usize = 4500;
+const SEND_HTTP_TIMEOUT_SECS: u64 = 30;
+const VERIFY_HTTP_TIMEOUT_SECS: u64 = 15;
+const HEARTBEAT_INTERVAL_SECS: u64 = 30;
+const STREAM_EDIT_MIN_INTERVAL_MS: u64 = 1200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KookBotIdentity {
+    pub id: String,
+    pub username: String,
+    pub identify_num: String,
+}
+
+impl KookBotIdentity {
+    pub fn display_tag(&self) -> String {
+        if self.identify_num.trim().is_empty() {
+            self.username.clone()
+        } else {
+            format!("{}#{}", self.username, self.identify_num)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct KookApiResponse<T> {
+    code: i64,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: Option<T>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct KookUserMe {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    identify_num: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct KookGatewayIndex {
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct KookMsgCreateResp {
+    #[serde(default)]
+    msg_id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct KookAssetResp {
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct KookAuthor {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub identify_num: String,
+    #[serde(default)]
+    pub bot: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct KookEventExtra {
+    #[serde(default)]
+    pub guild_id: String,
+    #[serde(default)]
+    pub channel_name: String,
+    #[serde(default)]
+    pub mention: Vec<String>,
+    #[serde(default)]
+    pub mention_all: bool,
+    #[serde(default)]
+    pub mention_here: bool,
+    #[serde(default)]
+    pub author: Option<KookAuthor>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct KookEventData {
+    #[serde(default)]
+    pub channel_type: String,
+    #[serde(rename = "type", default)]
+    pub msg_type: i64,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub msg_id: String,
+    #[serde(default)]
+    pub msg_timestamp: i64,
+    #[serde(default)]
+    pub extra: KookEventExtra,
+}
+
+/// 严禁在任何日志或报错中泄露明文 KOOK Bot Token。
+pub fn redact_kook_secret(text: &str, token: &str) -> String {
+    let clean = token.trim();
+    if clean.is_empty() {
+        return text.to_string();
+    }
+    text.replace(clean, "<REDACTED_KOOK_TOKEN>")
+}
+
+/// 解析标准化或原始 KOOK 用户/频道 ID（去掉 `kook_` 前缀并校验非空数字/安全标识）。
+pub fn parse_kook_target_id(raw: &str) -> Result<String> {
+    let clean = raw.trim();
+    let stripped = clean
+        .strip_prefix("dm:")
+        .or_else(|| clean.strip_prefix("group:"))
+        .unwrap_or(clean)
+        .trim();
+    let id = stripped.strip_prefix("kook_").unwrap_or(stripped).trim();
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        bail!("无效的 KOOK 目标 ID：{clean}");
+    }
+    Ok(id.to_string())
+}
+
+/// 按 KOOK 单条最大字符长度安全分段，优先按换行切分，绝不在多字节字符中间截断。
+pub fn split_kook_message(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(32);
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    if text.chars().count() <= limit {
+        return vec![text.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        if remaining.chars().count() <= limit {
+            chunks.push(remaining.to_string());
+            break;
+        }
+        let mut split_byte = remaining.len();
+        let mut last_newline_byte = None;
+        for (count, (idx, ch)) in remaining.char_indices().enumerate() {
+            if count >= limit {
+                split_byte = idx;
+                break;
+            }
+            if ch == '\n' && count >= limit / 2 {
+                last_newline_byte = Some(idx + ch.len_utf8());
+            }
+        }
+        let cut = last_newline_byte.unwrap_or(split_byte);
+        let head = remaining[..cut].trim_end();
+        if !head.is_empty() {
+            chunks.push(head.to_string());
+        }
+        remaining = remaining[cut..].trim_start_matches('\n');
+    }
+    chunks
+}
+
+pub fn build_kook_http_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| anyhow!("初始化 KOOK HTTP 客户端失败：{e}"))
+}
+
+/// 调用 KOOK 官方 `GET /api/v3/user/me` 校验 Bot Token 有效性并返回机器人身份。
+pub async fn verify_kook_bot_token(
+    token: &str,
+    api_base_override: Option<&str>,
+) -> Result<KookBotIdentity> {
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        bail!("请先填写 KOOK Bot Token");
+    }
+    let client = build_kook_http_client(Duration::from_secs(VERIFY_HTTP_TIMEOUT_SECS))?;
+    let base = api_base_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_KOOK_API_BASE)
+        .trim_end_matches('/');
+    let url = format!("{base}/user/me");
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bot {clean_token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("请求 KOOK user/me 失败：{}", redact_kook_secret(&e.without_url().to_string(), clean_token)))?;
+    let status = resp.status();
+    let body: KookApiResponse<KookUserMe> = resp
+        .json()
+        .await
+        .map_err(|e| anyhow!("解析 KOOK user/me 响应失败：{e}"))?;
+    if !status.is_success() || body.code != 0 {
+        let msg = if body.message.trim().is_empty() {
+            format!("HTTP {status} / code={}", body.code)
+        } else {
+            body.message
+        };
+        bail!("KOOK Token 校验失败：{msg}");
+    }
+    let me = body.data.ok_or_else(|| anyhow!("KOOK user/me 响应缺少 data"))?;
+    Ok(KookBotIdentity {
+        id: me.id,
+        username: me.username,
+        identify_num: me.identify_num,
+    })
+}
+
+async fn fetch_kook_gateway_url(
+    client: &reqwest::Client,
+    api_base: &str,
+    token: &str,
+) -> Result<String> {
+    let url = format!("{}/gateway/index?compress=0", api_base.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bot {}", token.trim()))
+        .send()
+        .await
+        .map_err(|e| anyhow!("获取 KOOK Gateway 地址失败：{}", redact_kook_secret(&e.without_url().to_string(), token)))?;
+    let status = resp.status();
+    let body: KookApiResponse<KookGatewayIndex> = resp
+        .json()
+        .await
+        .map_err(|e| anyhow!("解析 KOOK Gateway 响应失败：{e}"))?;
+    if !status.is_success() || body.code != 0 {
+        bail!("获取 KOOK Gateway 失败：code={} {}", body.code, body.message);
+    }
+    let gw = body
+        .data
+        .map(|d| d.url)
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| anyhow!("KOOK Gateway 地址为空"))?;
+    Ok(gw)
+}
+
+pub fn format_kook_sender_name(author: Option<&KookAuthor>, author_id: &str) -> String {
+    if let Some(a) = author {
+        if !a.nickname.trim().is_empty() {
+            return a.nickname.trim().to_string();
+        }
+        if !a.username.trim().is_empty() {
+            if !a.identify_num.trim().is_empty() {
+                return format!("{}#{}", a.username.trim(), a.identify_num.trim());
+            }
+            return a.username.trim().to_string();
+        }
+    }
+    format!("KOOK 用户 {author_id}")
+}
+
+/// 清除 KMarkdown 中指向机器人自身的 `(met)<bot_id>(met)` 提及标记。
+pub fn strip_kook_bot_mention(content: &str, bot_id: &str) -> String {
+    let clean_bot = bot_id.trim();
+    if clean_bot.is_empty() {
+        return content.trim().to_string();
+    }
+    let tag = format!("(met){clean_bot}(met)");
+    content.replace(&tag, " ").trim().to_string()
+}
+
+/// 将 KOOK Gateway `s=0` 事件解析为统一 `InboundMessage`（忽略系统事件与机器人自身消息）。
+pub fn parse_kook_event(
+    data: &KookEventData,
+    bot_id: &str,
+) -> Option<InboundMessage> {
+    // 忽略系统事件 (255) 与系统账号 ("1")
+    if data.msg_type == 255 || data.author_id.trim().is_empty() || data.author_id == "1" {
+        return None;
+    }
+    if !bot_id.is_empty() && data.author_id == bot_id {
+        return None;
+    }
+    if data.extra.author.as_ref().is_some_and(|a| a.bot) {
+        return None;
+    }
+
+    let chat_type = match data.channel_type.trim().to_ascii_uppercase().as_str() {
+        "PERSON" => ChatType::Dm,
+        "GROUP" => ChatType::Group,
+        _ => return None,
+    };
+
+    let raw_content = data.content.trim();
+    let content = match data.msg_type {
+        // 1=文字, 9=KMarkdown
+        1 | 9 => strip_kook_bot_mention(raw_content, bot_id),
+        // 2=图片（content 为 KOOK CDN 图片 URL）
+        2 => {
+            if raw_content.is_empty() {
+                return None;
+            }
+            format!("【图片】{raw_content}")
+        }
+        // 10=卡片消息：保留原始摘要或文本
+        10 => {
+            if raw_content.is_empty() {
+                return None;
+            }
+            raw_content.to_string()
+        }
+        _ => return None,
+    };
+    if content.is_empty() {
+        return None;
+    }
+
+    let sender_id = format!("kook_{}", data.author_id.trim());
+    let chat_id = match chat_type {
+        ChatType::Dm => sender_id.clone(),
+        ChatType::Group => {
+            let tid = data.target_id.trim();
+            if tid.is_empty() {
+                return None;
+            }
+            format!("kook_{tid}")
+        }
+    };
+
+    let is_mentioned = match chat_type {
+        ChatType::Dm => true,
+        ChatType::Group => {
+            let mention_tag = format!("(met){bot_id}(met)");
+            (!bot_id.is_empty()
+                && (data.extra.mention.iter().any(|m| m == bot_id)
+                    || data.content.contains(&mention_tag)))
+                || data.extra.mention_all
+                || data.extra.mention_here
+        }
+    };
+
+    let sender_name = format_kook_sender_name(data.extra.author.as_ref(), &data.author_id);
+    let chat_name = match chat_type {
+        ChatType::Dm => sender_name.clone(),
+        ChatType::Group => {
+            let cname = data.extra.channel_name.trim();
+            if cname.is_empty() {
+                format!("KOOK 频道 {}", data.target_id.trim())
+            } else {
+                format!("#{cname}")
+            }
+        }
+    };
+
+    let msg_id = if data.msg_id.trim().is_empty() {
+        format!("kook-{}", uuid::Uuid::new_v4())
+    } else {
+        format!("kook:{}", data.msg_id.trim())
+    };
+    let direct_sent_ms = (chat_type == ChatType::Dm && data.msg_timestamp > 0)
+        .then_some(data.msg_timestamp);
+
+    Some(InboundMessage {
+        msg_uid: msg_id,
+        channel: "kook".into(),
+        bot_id: None,
+        channel_id: None,
+        chat_type,
+        chat_id,
+        chat_display_name: Some(chat_name),
+        sender_id,
+        sender_name,
+        content,
+        is_mentioned,
+        explicit_trust_tier: None,
+        images: Vec::new(),
+        direct_sent_ms,
+    })
+}
+
+#[derive(Clone)]
+struct StreamSlot {
+    msg_id: String,
+    chat_type: ChatType,
+    last_edit: Instant,
+    last_content: String,
+}
+
+#[derive(Clone)]
+struct KookCredentials {
+    token: String,
+    api_base: String,
+    http: reqwest::Client,
+}
+
+/// KOOK（开黑啦）官方 WebSocket 长连接入口适配器。
+pub struct KookChannel {
+    online: Arc<AtomicBool>,
+    runtime_status: Arc<Mutex<ChannelRuntimeStatus>>,
+    creds: Arc<Mutex<Option<KookCredentials>>>,
+    streams: Arc<Mutex<HashMap<String, StreamSlot>>>,
+    stop_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    api_base_override: Option<String>,
+}
+
+impl Default for KookChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KookChannel {
+    pub fn new() -> Self {
+        Self {
+            online: Arc::new(AtomicBool::new(false)),
+            runtime_status: Arc::new(Mutex::new(ChannelRuntimeStatus::default())),
+            creds: Arc::new(Mutex::new(None)),
+            streams: Arc::new(Mutex::new(HashMap::new())),
+            stop_tx: Arc::new(Mutex::new(None)),
+            task: Arc::new(Mutex::new(None)),
+            api_base_override: None,
+        }
+    }
+
+    pub fn with_api_base(api_base: impl Into<String>) -> Self {
+        let mut ch = Self::new();
+        ch.api_base_override = Some(api_base.into());
+        ch
+    }
+
+    fn set_status(&self, online: bool, bot_username: Option<String>, last_error: Option<String>) {
+        self.online.store(online, Ordering::SeqCst);
+        let mut st = self.runtime_status.lock().unwrap();
+        st.online = online;
+        if bot_username.is_some() {
+            st.bot_username = bot_username;
+        }
+        st.last_error = last_error;
+    }
+
+    pub async fn start_channel(
+        &self,
+        cfg: BotChannelConfig,
+        on_inbound: InboundCallback,
+    ) -> Result<()> {
+        self.stop().await;
+
+        let token = cfg.secret.trim().to_string();
+        if token.is_empty() {
+            self.set_status(false, None, Some("未配置 KOOK Bot Token".into()));
+            bail!("未配置 KOOK Bot Token");
+        }
+
+        let api_base = self
+            .api_base_override
+            .clone()
+            .unwrap_or_else(|| DEFAULT_KOOK_API_BASE.to_string());
+        let http = build_kook_http_client(Duration::from_secs(SEND_HTTP_TIMEOUT_SECS))?;
+        *self.creds.lock().unwrap() = Some(KookCredentials {
+            token: token.clone(),
+            api_base: api_base.clone(),
+            http: http.clone(),
+        });
+
+        let (tx, mut rx) = watch::channel(false);
+        *self.stop_tx.lock().unwrap() = Some(tx);
+
+        let online_flag = self.online.clone();
+        let status_slot = self.runtime_status.clone();
+        let cached_name = cfg.bot_username.trim().to_string();
+        if !cached_name.is_empty() {
+            self.runtime_status.lock().unwrap().bot_username = Some(cached_name);
+        }
+
+        let handle = tokio::spawn(async move {
+            let mut backoff_secs = 2u64;
+            let mut session_id: Option<String> = None;
+            let mut last_sn: i64 = 0;
+
+            loop {
+                if *rx.borrow() {
+                    break;
+                }
+
+                // 1. 校验身份并获取机器人 user_id
+                let identity = match verify_kook_bot_token(&token, Some(&api_base)).await {
+                    Ok(id) => {
+                        let tag = id.display_tag();
+                        {
+                            let mut st = status_slot.lock().unwrap();
+                            st.bot_username = Some(tag);
+                        }
+                        id
+                    }
+                    Err(e) => {
+                        online_flag.store(false, Ordering::SeqCst);
+                        {
+                            let mut st = status_slot.lock().unwrap();
+                            st.online = false;
+                            st.last_error = Some(e.to_string());
+                        }
+                        warn!("KOOK Bot 鉴权失败，{backoff_secs}s 后重试: {e}");
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                            _ = rx.changed() => { break; }
+                        }
+                        backoff_secs = (backoff_secs * 2).min(60);
+                        continue;
+                    }
+                };
+
+                // 2. 获取 Gateway WebSocket 地址
+                let mut ws_url = match fetch_kook_gateway_url(&http, &api_base, &token).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        online_flag.store(false, Ordering::SeqCst);
+                        {
+                            let mut st = status_slot.lock().unwrap();
+                            st.online = false;
+                            st.last_error = Some(e.to_string());
+                        }
+                        warn!("获取 KOOK Gateway 失败，{backoff_secs}s 后重试: {e}");
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                            _ = rx.changed() => { break; }
+                        }
+                        backoff_secs = (backoff_secs * 2).min(60);
+                        continue;
+                    }
+                };
+
+                if let Some(ref sid) = session_id {
+                    let sep = if ws_url.contains('?') { '&' } else { '?' };
+                    ws_url = format!("{ws_url}{sep}resume=1&sn={last_sn}&session_id={sid}");
+                }
+
+                // 3. 建立 WebSocket 长连接
+                let ws_stream = match connect_async(&ws_url).await {
+                    Ok((ws, _)) => ws,
+                    Err(e) => {
+                        let msg = format!(
+                            "连接 KOOK WebSocket 失败：{}",
+                            redact_kook_secret(&e.to_string(), &token)
+                        );
+                        online_flag.store(false, Ordering::SeqCst);
+                        {
+                            let mut st = status_slot.lock().unwrap();
+                            st.online = false;
+                            st.last_error = Some(msg.clone());
+                        }
+                        warn!("{msg}，{backoff_secs}s 后重连");
+                        session_id = None;
+                        last_sn = 0;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                            _ = rx.changed() => { break; }
+                        }
+                        backoff_secs = (backoff_secs * 2).min(60);
+                        continue;
+                    }
+                };
+
+                let (mut ws_sink, mut ws_read) = ws_stream.split();
+                let mut hb_interval =
+                    tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
+                hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                hb_interval.tick().await; // 跳过首次立即触发
+                let mut waiting_pong = false;
+                let mut reset_session = false;
+
+                loop {
+                    tokio::select! {
+                        _ = rx.changed() => {
+                            let _ = ws_sink.close().await;
+                            online_flag.store(false, Ordering::SeqCst);
+                            status_slot.lock().unwrap().online = false;
+                            return;
+                        }
+                        _ = hb_interval.tick() => {
+                            if waiting_pong {
+                                warn!("KOOK WebSocket 心跳 PONG 超时，准备重连");
+                                break;
+                            }
+                            let ping = json!({ "s": 2, "sn": last_sn }).to_string();
+                            if ws_sink.send(WsMessage::Text(ping.into())).await.is_err() {
+                                break;
+                            }
+                            waiting_pong = true;
+                        }
+                        frame = ws_read.next() => {
+                            let Some(frame_res) = frame else {
+                                break;
+                            };
+                            let msg = match frame_res {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    warn!("KOOK WebSocket 读取异常: {e}");
+                                    break;
+                                }
+                            };
+                            let text = match msg {
+                                WsMessage::Text(t) => t.to_string(),
+                                WsMessage::Ping(p) => {
+                                    let _ = ws_sink.send(WsMessage::Pong(p)).await;
+                                    continue;
+                                }
+                                WsMessage::Close(_) => break,
+                                _ => continue,
+                            };
+                            let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                                continue;
+                            };
+                            let sig = val.get("s").and_then(Value::as_i64).unwrap_or(-1);
+                            match sig {
+                                // HELLO
+                                1 => {
+                                    let code = val.pointer("/d/code").and_then(Value::as_i64).unwrap_or(-1);
+                                    if code == 0 {
+                                        if let Some(sid) = val.pointer("/d/session_id").and_then(Value::as_str) {
+                                            session_id = Some(sid.to_string());
+                                        }
+                                        backoff_secs = 2;
+                                        online_flag.store(true, Ordering::SeqCst);
+                                        {
+                                            let mut st = status_slot.lock().unwrap();
+                                            st.online = true;
+                                            st.last_error = None;
+                                        }
+                                        info!("KOOK 机器人 {} 长连接已上线", identity.display_tag());
+                                    } else {
+                                        let err_msg = format!("KOOK HELLO 握手失败：code={code}");
+                                        online_flag.store(false, Ordering::SeqCst);
+                                        {
+                                            let mut st = status_slot.lock().unwrap();
+                                            st.online = false;
+                                            st.last_error = Some(err_msg.clone());
+                                        }
+                                        warn!("{err_msg}");
+                                        reset_session = true;
+                                        break;
+                                    }
+                                }
+                                // EVENT
+                                0 => {
+                                    if let Some(sn) = val.get("sn").and_then(Value::as_i64)
+                                        && sn > last_sn
+                                    {
+                                        last_sn = sn;
+                                    }
+                                    if let Some(d) = val.get("d")
+                                        && let Ok(ev) = serde_json::from_value::<KookEventData>(d.clone())
+                                        && let Some(inbound) = parse_kook_event(&ev, &identity.id)
+                                    {
+                                        on_inbound(inbound);
+                                    }
+                                }
+                                // PONG
+                                3 => {
+                                    waiting_pong = false;
+                                }
+                                // RECONNECT
+                                5 => {
+                                    warn!("KOOK Gateway 下发 RECONNECT 指令，清理会话并重连");
+                                    reset_session = true;
+                                    break;
+                                }
+                                // RESUME_ACK
+                                6 => {
+                                    backoff_secs = 2;
+                                    online_flag.store(true, Ordering::SeqCst);
+                                    {
+                                        let mut st = status_slot.lock().unwrap();
+                                        st.online = true;
+                                        st.last_error = None;
+                                    }
+                                    info!("KOOK 长连接会话已无损恢复");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
+                online_flag.store(false, Ordering::SeqCst);
+                status_slot.lock().unwrap().online = false;
+                if reset_session {
+                    session_id = None;
+                    last_sn = 0;
+                }
+                if *rx.borrow() {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                    _ = rx.changed() => { break; }
+                }
+                backoff_secs = (backoff_secs * 2).min(60);
+            }
+        });
+
+        *self.task.lock().unwrap() = Some(handle);
+        Ok(())
+    }
+
+    fn get_creds(&self) -> Result<KookCredentials> {
+        self.creds
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("KOOK 渠道尚未初始化"))
+    }
+
+    async fn create_message(
+        &self,
+        chat_type: ChatType,
+        raw_target_id: &str,
+        msg_type: i64,
+        content: &str,
+    ) -> Result<String> {
+        let creds = self.get_creds()?;
+        let target_id = parse_kook_target_id(raw_target_id)?;
+        let endpoint = match chat_type {
+            ChatType::Dm => "direct-message/create",
+            ChatType::Group => "message/create",
+        };
+        let url = format!("{}/{endpoint}", creds.api_base.trim_end_matches('/'));
+        let resp = creds
+            .http
+            .post(&url)
+            .header("Authorization", format!("Bot {}", creds.token))
+            .json(&json!({
+                "type": msg_type,
+                "target_id": target_id,
+                "content": content,
+            }))
+            .send()
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "发送 KOOK 消息失败：{}",
+                    redact_kook_secret(&e.without_url().to_string(), &creds.token)
+                )
+            })?;
+        let status = resp.status();
+        let body: KookApiResponse<KookMsgCreateResp> = resp
+            .json()
+            .await
+            .map_err(|e| anyhow!("解析 KOOK 发信响应失败：{e}"))?;
+        if !status.is_success() || body.code != 0 {
+            bail!("发送 KOOK 消息失败：code={} {}", body.code, body.message);
+        }
+        Ok(body.data.map(|d| d.msg_id).unwrap_or_default())
+    }
+
+    async fn update_message(
+        &self,
+        chat_type: ChatType,
+        msg_id: &str,
+        content: &str,
+    ) -> Result<()> {
+        let creds = self.get_creds()?;
+        let endpoint = match chat_type {
+            ChatType::Dm => "direct-message/update",
+            ChatType::Group => "message/update",
+        };
+        let url = format!("{}/{endpoint}", creds.api_base.trim_end_matches('/'));
+        let resp = creds
+            .http
+            .post(&url)
+            .header("Authorization", format!("Bot {}", creds.token))
+            .json(&json!({
+                "msg_id": msg_id,
+                "content": content,
+            }))
+            .send()
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "更新 KOOK 消息失败：{}",
+                    redact_kook_secret(&e.without_url().to_string(), &creds.token)
+                )
+            })?;
+        let status = resp.status();
+        let body: KookApiResponse<Value> = resp
+            .json()
+            .await
+            .map_err(|e| anyhow!("解析 KOOK 更新响应失败：{e}"))?;
+        if !status.is_success() || body.code != 0 {
+            bail!("更新 KOOK 消息失败：code={} {}", body.code, body.message);
+        }
+        Ok(())
+    }
+
+    async fn upload_asset(&self, filename: &str, bytes: Vec<u8>) -> Result<String> {
+        let creds = self.get_creds()?;
+        let url = format!("{}/asset/create", creds.api_base.trim_end_matches('/'));
+        let clean_name = if filename.trim().is_empty() {
+            "image.png".to_string()
+        } else {
+            filename.trim().to_string()
+        };
+        let part = Part::bytes(bytes).file_name(clean_name);
+        let form = Form::new().part("file", part);
+        let resp = creds
+            .http
+            .post(&url)
+            .header("Authorization", format!("Bot {}", creds.token))
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "上传 KOOK 图片资源失败：{}",
+                    redact_kook_secret(&e.without_url().to_string(), &creds.token)
+                )
+            })?;
+        let status = resp.status();
+        let body: KookApiResponse<KookAssetResp> = resp
+            .json()
+            .await
+            .map_err(|e| anyhow!("解析 KOOK 上传响应失败：{e}"))?;
+        if !status.is_success() || body.code != 0 {
+            bail!("上传 KOOK 图片失败：code={} {}", body.code, body.message);
+        }
+        body.data
+            .map(|d| d.url)
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| anyhow!("KOOK 上传响应缺少 url"))
+    }
+}
+
+fn parse_session_chat(session_key: &str) -> Option<(ChatType, String)> {
+    let trimmed = session_key.trim();
+    if let Some(rest) = trimmed.strip_prefix("dm:") {
+        return Some((ChatType::Dm, rest.to_string()));
+    }
+    if let Some(rest) = trimmed.strip_prefix("group:") {
+        return Some((ChatType::Group, rest.to_string()));
+    }
+    None
+}
+
+#[async_trait]
+impl ChannelAdapter for KookChannel {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Kook
+    }
+
+    fn is_online(&self) -> bool {
+        self.online.load(Ordering::SeqCst)
+    }
+
+    fn runtime_status(&self) -> ChannelRuntimeStatus {
+        self.runtime_status.lock().unwrap().clone()
+    }
+
+    async fn start_bot(&self, bot: BotProfile, on_inbound: InboundCallback) -> Result<()> {
+        let cfg = BotChannelConfig {
+            id: "primary".into(),
+            name: bot.name,
+            channel: ChannelKind::Kook,
+            enabled: bot.enabled,
+            app_id: bot.app_id,
+            secret: bot.secret,
+            proxy_url: String::new(),
+            bot_username: String::new(),
+            default_permission_group_id: String::new(),
+            window_configs: Vec::new(),
+        };
+        self.start_channel(cfg, on_inbound).await
+    }
+
+    async fn stop(&self) {
+        let tx = self.stop_tx.lock().unwrap().take();
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
+        let handle = self.task.lock().unwrap().take();
+        if let Some(handle) = handle {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.streams.lock().unwrap().clear();
+        self.set_status(false, None, None);
+    }
+
+    async fn start_stream(&self, session_key: &str, initial_text: &str) -> bool {
+        let Some((chat_type, chat_id)) = parse_session_chat(session_key) else {
+            return false;
+        };
+        let preview = if initial_text.trim().is_empty() {
+            "思考中…"
+        } else {
+            initial_text.trim()
+        };
+        let truncated: String = preview.chars().take(MAX_KOOK_MESSAGE_CHARS).collect();
+        match self.create_message(chat_type, &chat_id, 9, &truncated).await {
+            Ok(msg_id) if !msg_id.is_empty() => {
+                self.streams.lock().unwrap().insert(
+                    session_key.to_string(),
+                    StreamSlot {
+                        msg_id,
+                        chat_type,
+                        last_edit: Instant::now(),
+                        last_content: truncated,
+                    },
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    async fn update_stream(&self, session_key: &str, text: &str) -> bool {
+        let preview: String = text.trim().chars().take(MAX_KOOK_MESSAGE_CHARS).collect();
+        if preview.is_empty() {
+            return false;
+        }
+        let slot = {
+            let map = self.streams.lock().unwrap();
+            map.get(session_key).cloned()
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        if slot.last_content == preview
+            || slot.last_edit.elapsed() < Duration::from_millis(STREAM_EDIT_MIN_INTERVAL_MS)
+        {
+            return true;
+        }
+        if self
+            .update_message(slot.chat_type, &slot.msg_id, &preview)
+            .await
+            .is_ok()
+        {
+            if let Some(entry) = self.streams.lock().unwrap().get_mut(session_key) {
+                entry.last_edit = Instant::now();
+                entry.last_content = preview;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn finish_stream_empty(&self, session_key: &str) {
+        let _ = self.streams.lock().unwrap().remove(session_key);
+    }
+
+    async fn send_reply(
+        &self,
+        session_key: &str,
+        chat_type: ChatType,
+        chat_id: &str,
+        text: &str,
+    ) -> bool {
+        let chunks = split_kook_message(text, MAX_KOOK_MESSAGE_CHARS);
+        let active_stream = self.streams.lock().unwrap().remove(session_key);
+        if chunks.is_empty() {
+            return active_stream.is_some();
+        }
+
+        let mut start_idx = 0usize;
+        if let Some(slot) = active_stream {
+            if self
+                .update_message(slot.chat_type, &slot.msg_id, &chunks[0])
+                .await
+                .is_ok()
+            {
+                start_idx = 1;
+            }
+        }
+
+        for chunk in &chunks[start_idx..] {
+            if let Err(e) = self.create_message(chat_type, chat_id, 9, chunk).await {
+                warn!(session_key = %session_key, error = %e, "发送 KOOK 回复失败");
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn send_proactive_async(&self, chat_id: &str, text: &str) -> bool {
+        self.send_proactive_checked(chat_id, text).await.is_ok()
+    }
+
+    async fn send_proactive_checked(&self, chat_id: &str, text: &str) -> Result<()> {
+        let (chat_type, raw_target) = if let Some(rest) = chat_id.trim().strip_prefix("group:") {
+            (ChatType::Group, rest)
+        } else if let Some(rest) = chat_id.trim().strip_prefix("dm:") {
+            (ChatType::Dm, rest)
+        } else {
+            (ChatType::Dm, chat_id.trim())
+        };
+        let chunks = split_kook_message(text, MAX_KOOK_MESSAGE_CHARS);
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        for chunk in chunks {
+            self.create_message(chat_type, raw_target, 9, &chunk).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_group_image(
+        &self,
+        chat_id: &str,
+        filename: &str,
+        bytes: &[u8],
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<String> {
+        check()?;
+        let asset_url = self.upload_asset(filename, bytes.to_vec()).await?;
+        check()?;
+        self.create_message(ChatType::Group, chat_id, 2, &asset_url)
+            .await
+    }
+
+    async fn send_image(
+        &self,
+        _session_key: &str,
+        chat_type: ChatType,
+        chat_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<String> {
+        let asset_url = self.upload_asset(filename, bytes.to_vec()).await?;
+        self.create_message(chat_type, chat_id, 2, &asset_url).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_kook_dm_and_group_events_and_ignores_self_or_system() {
+        let dm_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 9,
+            target_id: "bot_100".into(),
+            author_id: "23456789".into(),
+            content: "你好哈罗".into(),
+            msg_id: "m-dm-1".into(),
+            msg_timestamp: 1798276000000,
+            extra: KookEventExtra {
+                author: Some(KookAuthor {
+                    id: "23456789".into(),
+                    username: "melon".into(),
+                    nickname: "西瓜".into(),
+                    identify_num: "0001".into(),
+                    bot: false,
+                }),
+                ..Default::default()
+            },
+        };
+        let dm = parse_kook_event(&dm_ev, "bot_100").expect("DM must parse");
+        assert_eq!(dm.channel, "kook");
+        assert_eq!(dm.chat_type, ChatType::Dm);
+        assert_eq!(dm.chat_id, "kook_23456789");
+        assert_eq!(dm.sender_id, "kook_23456789");
+        assert_eq!(dm.sender_name, "西瓜");
+        assert!(dm.is_mentioned);
+        assert_eq!(dm.direct_sent_ms, Some(1798276000000));
+
+        let grp_ev = KookEventData {
+            channel_type: "GROUP".into(),
+            msg_type: 9,
+            target_id: "99887766".into(),
+            author_id: "23456789".into(),
+            content: "(met)bot_100(met) 帮我看下进度".into(),
+            msg_id: "m-grp-1".into(),
+            msg_timestamp: 1798276001000,
+            extra: KookEventExtra {
+                channel_name: "沙海之间".into(),
+                mention: vec!["bot_100".into()],
+                author: Some(KookAuthor {
+                    id: "23456789".into(),
+                    username: "melon".into(),
+                    identify_num: "0001".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        };
+        let grp = parse_kook_event(&grp_ev, "bot_100").expect("Group event must parse");
+        assert_eq!(grp.chat_type, ChatType::Group);
+        assert_eq!(grp.chat_id, "kook_99887766");
+        assert_eq!(grp.chat_display_name.as_deref(), Some("#沙海之间"));
+        assert_eq!(grp.content, "帮我看下进度");
+        assert!(grp.is_mentioned);
+
+        // 忽略机器人自己发的消息和系统事件
+        let mut self_ev = dm_ev.clone();
+        self_ev.author_id = "bot_100".into();
+        assert!(parse_kook_event(&self_ev, "bot_100").is_none());
+
+        let mut sys_ev = dm_ev;
+        sys_ev.msg_type = 255;
+        assert!(parse_kook_event(&sys_ev, "bot_100").is_none());
+    }
+
+    #[test]
+    fn splits_long_kook_messages_safely_on_utf8_boundaries() {
+        let text = "第一段中文内容\n".repeat(400);
+        let chunks = split_kook_message(&text, 200);
+        assert!(chunks.len() > 1);
+        for c in &chunks {
+            assert!(c.chars().count() <= 200);
+            assert!(!c.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn redacts_kook_token_and_parses_target_ids() {
+        assert_eq!(
+            redact_kook_secret("auth failed Bot 1/MTIzNDU=/secret==", "1/MTIzNDU=/secret=="),
+            "auth failed Bot <REDACTED_KOOK_TOKEN>"
+        );
+        assert_eq!(parse_kook_target_id("dm:kook_12345").unwrap(), "12345");
+        assert_eq!(parse_kook_target_id("group:kook_998877").unwrap(), "998877");
+        assert!(parse_kook_target_id("   ").is_err());
+    }
+}

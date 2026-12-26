@@ -1073,6 +1073,7 @@ impl Store {
                          AND m.channel = 'digital_employee'
                          AND ?3 = 'wecom'
                          AND s.chat_id NOT LIKE 'tg\\_%' ESCAPE '\\'
+                         AND s.chat_id NOT LIKE 'kook\\_%' ESCAPE '\\'
                        )
                        OR (
                          m.direction = 'out'
@@ -1080,12 +1081,19 @@ impl Store {
                          AND ?3 = 'telegram'
                          AND s.chat_id LIKE 'tg\\_%' ESCAPE '\\'
                        )
+                       OR (
+                         m.direction = 'out'
+                         AND m.channel = 'digital_employee'
+                         AND ?3 = 'kook'
+                         AND s.chat_id LIKE 'kook\\_%' ESCAPE '\\'
+                       )
                      )
                  )
                  OR (
                    ?2 != 0
                    AND (?3 = '' OR ?3 = 'wecom')
                    AND s.chat_id NOT LIKE 'tg\\_%' ESCAPE '\\'
+                   AND s.chat_id NOT LIKE 'kook\\_%' ESCAPE '\\'
                    AND NOT EXISTS (
                      SELECT 1 FROM messages m2 WHERE m2.session_key = s.session_key
                    )
@@ -1094,6 +1102,14 @@ impl Store {
                    ?2 != 0
                    AND ?3 = 'telegram'
                    AND s.chat_id LIKE 'tg\\_%' ESCAPE '\\'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM messages m2 WHERE m2.session_key = s.session_key
+                   )
+                 )
+                 OR (
+                   ?2 != 0
+                   AND ?3 = 'kook'
+                   AND s.chat_id LIKE 'kook\\_%' ESCAPE '\\'
                    AND NOT EXISTS (
                      SELECT 1 FROM messages m2 WHERE m2.session_key = s.session_key
                    )
@@ -1141,9 +1157,8 @@ impl Store {
                 out.insert(trimmed.to_string(), "desktop".to_string());
                 continue;
             }
-            if crate::infer_channel_kind_from_session_key(trimmed) == Some(crate::ChannelKind::Telegram)
-            {
-                out.insert(trimmed.to_string(), "telegram".to_string());
+            if let Some(inferred) = crate::infer_channel_kind_from_session_key(trimmed) {
+                out.insert(trimmed.to_string(), inferred.as_str().to_string());
                 continue;
             }
             let detected: Option<String> = stmt
@@ -1976,6 +1991,7 @@ impl Store {
             if cid.is_empty()
                 || cid.starts_with("sim_")
                 || cid.starts_with("tg_")
+                || cid.starts_with("kook_")
                 || matches!(
                     cid.as_str(),
                     "digital_employee" | "owner_app" | "simulator" | "unknown_user"
@@ -4219,7 +4235,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COALESCE((SELECT bot_id FROM task_bot_origins WHERE task_id=?1),
             (SELECT CASE WHEN count(DISTINCT bot_id)=1 THEN min(bot_id) END FROM messages
-             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram') AND bot_id!=''))",
+             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook') AND bot_id!=''))",
             params![t.task_id,t.created_by_session,t.created_at],|r|r.get(0)).ok()
             .or_else(||crate::desktop_dm_bot_id(&t.created_by_session).map(str::to_owned))
     }
@@ -4229,7 +4245,7 @@ impl Store {
         // Legacy rows have no bot column. Never infer from a later message.
         conn.query_row("SELECT COALESCE((SELECT bot_id FROM approval_origins WHERE approval_id=?1),
             (SELECT CASE WHEN count(DISTINCT bot_id)=1 THEN min(bot_id) END FROM messages
-             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram') AND bot_id!=''))",
+             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook') AND bot_id!=''))",
             params![ap.approval_id,ap.session_key,ap.created_at], |r|r.get(0)).ok()
             .or_else(||crate::desktop_dm_bot_id(&ap.session_key).map(str::to_owned))
     }

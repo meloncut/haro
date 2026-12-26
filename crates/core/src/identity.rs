@@ -34,7 +34,7 @@ fn is_raw_opaque_token(token: &str, raw_id: &str) -> bool {
     {
         return false;
     }
-    if token.starts_with("sim_") || token.starts_with("tg_") {
+    if token.starts_with("sim_") || token.starts_with("tg_") || token.starts_with("kook_") {
         return true;
     }
     if (token.starts_with("wo")
@@ -116,6 +116,7 @@ pub fn friendly_masked_user_label(user_id: &str) -> String {
         "sim_owner" => "本地联调（主人）".into(),
         id if id.starts_with("sim_") => format!("模拟用户 · 尾号{}", tail_tag(id)),
         id if id.starts_with("tg_") => format!("Telegram 用户 · 尾号{}", tail_tag(id)),
+        id if id.starts_with("kook_") => format!("KOOK 用户 · 尾号{}", tail_tag(id)),
         id => format!("私聊用户 · 尾号{}", tail_tag(id)),
     }
 }
@@ -127,6 +128,9 @@ pub fn friendly_masked_group_label(chat_id: &str, trust_tier: TrustTier) -> Stri
     }
     if clean.starts_with("tg_") {
         return format!("Telegram 群 · 尾号{}", tail_tag(clean));
+    }
+    if clean.starts_with("kook_") {
+        return format!("KOOK 频道 · 尾号{}", tail_tag(clean));
     }
     if trust_tier == TrustTier::External {
         format!("外部群 · 尾号{}", tail_tag(clean))

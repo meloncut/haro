@@ -298,6 +298,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         )
         .route("/api/bots/channel-windows", get(get_bot_channel_windows))
         .route("/api/channels/telegram/verify", post(verify_telegram_channel))
+        .route("/api/channels/kook/verify", post(verify_kook_channel))
         .route("/api/events", get(stream_events))
         .route("/api/kill-switch", post(set_kill_switch))
         .route("/api/sessions", get(get_sessions_page))
@@ -560,6 +561,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
     let wecom_has_secret = !settings.channels.wecom.secret.is_empty();
     let wecom_has_corp_secret = !settings.channels.wecom.corp_secret.is_empty();
     let telegram_has_secret = !settings.channels.telegram.bot_token.is_empty();
+    let kook_has_secret = !settings.channels.kook.bot_token.is_empty();
     let feishu_has_secret = !settings.channels.feishu.app_secret.is_empty();
     let dingtalk_has_secret = !settings.channels.dingtalk.client_secret.is_empty();
     settings.channels.wecom.secret.clear();
@@ -567,6 +569,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
     settings.channels.telegram.bot_token.clear();
     settings.channels.telegram.proxy_url =
         wecom_core::redact_proxy_credentials(&settings.channels.telegram.proxy_url);
+    settings.channels.kook.bot_token.clear();
     settings.channels.feishu.app_secret.clear();
     settings.channels.dingtalk.client_secret.clear();
 
@@ -599,6 +602,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
         "wecom": wecom_has_secret,
         "wecom_corp": wecom_has_corp_secret,
         "telegram": telegram_has_secret,
+        "kook": kook_has_secret,
         "feishu": feishu_has_secret,
         "dingtalk": dingtalk_has_secret,
     });
@@ -901,6 +905,77 @@ async fn verify_telegram_channel(
         "telegram_bot_id": identity.id,
         "first_name": identity.first_name,
         "username": identity.username,
+        "masked_token": wecom_core::mask_secret_token(&token),
+    }))
+}
+
+#[derive(Deserialize)]
+struct KookVerifyReq {
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    channel_id: Option<String>,
+    #[serde(default)]
+    bot_token: Option<String>,
+}
+
+async fn verify_kook_channel(
+    State(st): State<AppState>,
+    Json(req): Json<KookVerifyReq>,
+) -> Json<Value> {
+    let mut settings = st.store.load_settings();
+    settings.normalize_bots_preserving_empty();
+
+    let saved_ch = req.bot_id.as_deref().and_then(|bid| {
+        let clean_bid = bid.trim();
+        let clean_cid = req.channel_id.as_deref().map(str::trim).unwrap_or("");
+        settings.bots.iter().find(|b| b.id == clean_bid).and_then(|b| {
+            b.channels
+                .iter()
+                .find(|c| !clean_cid.is_empty() && c.id == clean_cid)
+        })
+    });
+
+    let token = req
+        .bot_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| saved_ch.map(|c| c.secret.trim().to_string()).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+
+    if token.is_empty() {
+        return err(400, "请先填写 KOOK Bot Token");
+    }
+
+    let identity = match wecom_channel::verify_kook_bot_token(&token, None).await {
+        Ok(id) => id,
+        Err(e) => return err(400, e.to_string()),
+    };
+
+    let display_tag = identity.display_tag();
+    let req_tok_clean = req.bot_token.as_deref().map(str::trim).unwrap_or("");
+    if let (Some(bid), Some(cid)) = (
+        req.bot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        req.channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) && let Some(bot_mut) = settings.bots.iter_mut().find(|b| b.id == bid)
+        && let Some(ch_mut) = bot_mut.channels.iter_mut().find(|c| c.id == cid)
+        && ch_mut.channel == wecom_core::ChannelKind::Kook
+        && (req_tok_clean.is_empty() || req_tok_clean == ch_mut.secret.trim())
+        && ch_mut.bot_username != display_tag
+    {
+        ch_mut.bot_username = display_tag.clone();
+        let _ = st.store.save_settings(&settings);
+        let _ = settings.sync_vault_config_snapshot(&st.data_dir);
+    }
+
+    ok(json!({
+        "ok": true,
+        "kook_bot_id": identity.id,
+        "username": identity.username,
+        "identify_num": identity.identify_num,
+        "display_tag": display_tag,
         "masked_token": wecom_core::mask_secret_token(&token),
     }))
 }
@@ -1434,6 +1509,9 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
     if incoming.channels.telegram.bot_token.trim().is_empty() {
         incoming.channels.telegram.bot_token = current.channels.telegram.bot_token.clone();
     }
+    if incoming.channels.kook.bot_token.trim().is_empty() {
+        incoming.channels.kook.bot_token = current.channels.kook.bot_token.clone();
+    }
     if !current.channels.telegram.proxy_url.is_empty()
         && incoming.channels.telegram.proxy_url.trim()
             == wecom_core::redact_proxy_credentials(&current.channels.telegram.proxy_url)
@@ -1883,10 +1961,10 @@ async fn get_sessions_page(
                     .unwrap_or_else(|| {
                         if wecom_core::is_desktop_dm_session_key(&s.session_key) {
                             "desktop".to_string()
-                        } else if wecom_core::infer_channel_kind_from_session_key(&s.session_key)
-                            == Some(wecom_core::ChannelKind::Telegram)
+                        } else if let Some(inferred) =
+                            wecom_core::infer_channel_kind_from_session_key(&s.session_key)
                         {
-                            "telegram".to_string()
+                            inferred.as_str().to_string()
                         } else {
                             "wecom".to_string()
                         }
@@ -1966,13 +2044,9 @@ async fn get_sessions_page(
                         "last_message_preview": "暂未有历史对话",
                         "last_message_at": 0,
                         "last_message_sender": "",
-                        "channel": if wecom_core::infer_channel_kind_from_session_key(&sk)
-                            == Some(wecom_core::ChannelKind::Telegram)
-                        {
-                            "telegram"
-                        } else {
-                            "wecom"
-                        },
+                        "channel": wecom_core::infer_channel_kind_from_session_key(&sk)
+                            .map(|k| k.as_str())
+                            .unwrap_or("wecom"),
                         "is_virtual": true,
                         "bot_id": bot.id,
                     });

@@ -110,6 +110,8 @@ pub enum ChannelKind {
     WeCom,
     #[serde(rename = "telegram", alias = "tg")]
     Telegram,
+    #[serde(rename = "kook", alias = "kaiheila")]
+    Kook,
     #[serde(rename = "feishu")]
     Feishu,
     #[serde(rename = "dingtalk", alias = "ding_talk")]
@@ -117,12 +119,19 @@ pub enum ChannelKind {
 }
 
 impl ChannelKind {
-    pub const ALL: [Self; 4] = [Self::WeCom, Self::Telegram, Self::Feishu, Self::DingTalk];
+    pub const ALL: [Self; 5] = [
+        Self::WeCom,
+        Self::Telegram,
+        Self::Kook,
+        Self::Feishu,
+        Self::DingTalk,
+    ];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::WeCom => "wecom",
             Self::Telegram => "telegram",
+            Self::Kook => "kook",
             Self::Feishu => "feishu",
             Self::DingTalk => "dingtalk",
         }
@@ -132,6 +141,7 @@ impl ChannelKind {
         match self {
             Self::WeCom => "企业微信智能机器人",
             Self::Telegram => "Telegram 机器人",
+            Self::Kook => "KOOK 机器人",
             Self::Feishu => "飞书机器人",
             Self::DingTalk => "钉钉机器人",
         }

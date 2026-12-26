@@ -262,6 +262,12 @@
       { tag: "path", attrs: { d: "M21 4L3 11.2l6.2 2.2L18 7.5l-6.6 7.8 5.2 4.2L21 4z" } },
       { tag: "path", attrs: { d: "M9.2 13.4v5.1l2.8-2.8" } }
     ],
+    kook: [
+      { tag: "path", attrs: { d: "M4 13a8 8 0 0 1 16 0" } },
+      { tag: "rect", attrs: { x: "3", y: "13", width: "4", height: "6", rx: "1.5" } },
+      { tag: "rect", attrs: { x: "17", y: "13", width: "4", height: "6", rx: "1.5" } },
+      { tag: "path", attrs: { d: "M17 19a3 3 0 0 1-3 3h-2" } }
+    ],
     eye: [
       { tag: "path", attrs: { d: "M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z" } },
       { tag: "circle", attrs: { cx: "12", cy: "12", r: "2.8" } }
@@ -370,6 +376,14 @@
       idLabel: "",
       secretLabel: "Bot Token（BotFather）",
       desc: "官方 Bot API 长轮询 · 免公网直连"
+    },
+    {
+      kind: "kook",
+      name: "KOOK",
+      supported: true,
+      idLabel: "",
+      secretLabel: "Bot Token（KOOK 开发者中心）",
+      desc: "官方 WebSocket 长连接 · 国内直连免代理"
     },
     {
       kind: "feishu",
@@ -1066,10 +1080,12 @@
 
     const wecom = findChannelStatus("wecom");
     const telegram = findChannelStatus("telegram");
+    const kook = findChannelStatus("kook");
     const brandDot = el("brand-status-dot");
     const brandText = el("brand-status-text");
     const wecomOnline = Boolean(wecom && wecom.online);
     const tgOnline = Boolean(telegram && telegram.online);
+    const kookOnline = Boolean(kook && kook.online);
     const allBots = (currentState && currentState.settings && Array.isArray(currentState.settings.bots))
       ? currentState.settings.bots
       : [];
@@ -1084,15 +1100,22 @@
       }
       return !window.HaroUiHelpers.isLocalOnlyBot(b) && isSupportedChannelKind(b.channel) && Boolean(b.enabled);
     });
-    if (wecomOnline && tgOnline) {
+    const onlineNames = [];
+    if (wecomOnline) onlineNames.push("企微");
+    if (tgOnline) onlineNames.push("Telegram");
+    if (kookOnline) onlineNames.push("KOOK");
+    if (onlineNames.length > 1) {
       brandDot.classList.add("online");
-      brandText.textContent = "企微 · Telegram 在线";
+      brandText.textContent = onlineNames.join(" · ") + " 在线";
     } else if (wecomOnline) {
       brandDot.classList.add("online");
       brandText.textContent = "企微长连接在线";
     } else if (tgOnline) {
       brandDot.classList.add("online");
       brandText.textContent = "Telegram 长轮询在线";
+    } else if (kookOnline) {
+      brandDot.classList.add("online");
+      brandText.textContent = "KOOK 长连接在线";
     } else if (!hasAnyEnabledExternalChannel) {
       brandDot.classList.add("online");
       brandText.textContent = "本地就绪（未接外部渠道）";
@@ -1103,7 +1126,7 @@
   }
 
   function isSupportedChannelKind(kind) {
-    return kind === "wecom" || kind === "telegram";
+    return kind === "wecom" || kind === "telegram" || kind === "kook";
   }
 
   function isBotOnline(bot) {
@@ -1388,7 +1411,7 @@
         const onlineKinds = [];
         supportedChannels.forEach(function (c) {
           if (isChannelOnline(bot.id, c)) {
-            const label = c.channel === "telegram" ? "Telegram" : "企微";
+            const label = c.channel === "telegram" ? "Telegram" : (c.channel === "kook" ? "KOOK" : "企微");
             if (onlineKinds.indexOf(label) === -1) {
               onlineKinds.push(label);
             }
@@ -2083,6 +2106,9 @@
     if (kind === "telegram") {
       return "telegram";
     }
+    if (kind === "kook") {
+      return "kook";
+    }
     if (kind === "feishu") {
       return "feishu";
     }
@@ -2503,7 +2529,7 @@
     addTitle.textContent = "+ 新增渠道";
     const addSub = document.createElement("span");
     addSub.className = "ch-strip-add-sub";
-    addSub.textContent = "企微 · Telegram · 飞书 · 钉钉";
+    addSub.textContent = "企微 · Telegram · KOOK · 飞书 · 钉钉";
     addBtn.appendChild(addTitle);
     addBtn.appendChild(addSub);
     addBtn.addEventListener("click", function () {
@@ -2558,9 +2584,12 @@
     }
     const usernamePill = el("ch-panel-username-pill");
     if (usernamePill) {
-      const uname = ch.channel === "telegram" ? (rtStatus.bot_username || ch.bot_username || "") : "";
+      const isTokenOnly = ch.channel === "telegram" || ch.channel === "kook";
+      const uname = isTokenOnly ? (rtStatus.bot_username || ch.bot_username || "") : "";
       if (uname) {
-        usernamePill.textContent = "@" + String(uname).replace(/^@+/, "");
+        usernamePill.textContent = ch.channel === "telegram"
+          ? ("@" + String(uname).replace(/^@+/, ""))
+          : String(uname);
         usernamePill.classList.remove("hidden");
       } else {
         usernamePill.textContent = "";
@@ -2569,7 +2598,7 @@
     }
     const editCredLabel = el("btn-edit-channel-cred-label");
     if (editCredLabel) {
-      editCredLabel.textContent = ch.channel === "telegram" ? "编辑渠道" : "编辑凭证";
+      editCredLabel.textContent = (ch.channel === "telegram" || ch.channel === "kook") ? "编辑渠道" : "编辑凭证";
     }
     const credSummary = el("ch-panel-cred-summary");
     if (credSummary) {
@@ -2586,6 +2615,14 @@
           ? "已配自定义代理"
           : "沿用系统/环境代理";
         credSummary.textContent = connHint + " · " + tokPart + " · " + proxyPart;
+      } else if (ch.channel === "kook") {
+        const connHint = online
+          ? "官方 WebSocket 长连接在线"
+          : (hasErr ? ("连接失败：" + rtStatus.last_error) : (ch.enabled ? "官方 WebSocket · 等待连接" : "已暂停连接"));
+        const tokPart = ch.secret && ch.secret.trim()
+          ? "Token 已填写（未保存）"
+          : (secretSaved ? ("Token 已保存" + (secretMask ? " (" + secretMask + ")" : "")) : "Token 未填写");
+        credSummary.textContent = connHint + " · " + tokPart;
       } else {
         const idLabel = ch.channel === "wecom" ? "Bot ID" : "App ID";
         const connHint = !supported
@@ -2600,26 +2637,33 @@
       el("ch-panel-enabled").checked = Boolean(ch.enabled);
     }
 
-    // 2b. Telegram 渠道行内配置区（Bot Token + 代理地址 + 测试连接）
+    // 2b. Token 类渠道（Telegram / KOOK）行内配置区（Bot Token + 可选代理 + 测试连接）
     const tgBar = el("ch-telegram-config-bar");
     if (tgBar) {
       const isTg = ch.channel === "telegram";
-      tgBar.classList.toggle("hidden", !isTg);
-      if (isTg) {
+      const isKook = ch.channel === "kook";
+      const isTokenCh = isTg || isKook;
+      tgBar.classList.toggle("hidden", !isTokenCh);
+      if (el("ch-tg-proxy-row")) {
+        el("ch-tg-proxy-row").classList.toggle("hidden", !isTg);
+      }
+      if (isTokenCh) {
         const secretSaved = hasChannelSecret(botDraft.id, ch);
         const secretMask = getChannelSecretMask(botDraft.id, ch);
         const tokInput = el("ch-tg-token-input");
         if (tokInput) {
           tokInput.placeholder = secretSaved
             ? ("已安全保存" + (secretMask ? "（" + secretMask + "）" : "") + "，留空保持不变，输入新值可替换")
-            : "粘贴 BotFather 颁发的 Bot Token，如 123456:ABC-DEF...";
+            : (isKook
+                ? "粘贴 KOOK 开发者中心颁发的 Bot Token（如 1/MTIz...==）"
+                : "粘贴 BotFather 颁发的 Bot Token，如 123456:ABC-DEF...");
           if (document.activeElement !== tokInput) {
             tokInput.value = ch.secret || "";
           }
         }
         const proxyInput = el("ch-tg-proxy-input");
         if (proxyInput && document.activeElement !== proxyInput) {
-          proxyInput.value = ch.proxy_url || "";
+          proxyInput.value = isTg ? (ch.proxy_url || "") : "";
         }
         const fbEl = el("ch-tg-verify-feedback");
         if (fbEl) {
@@ -2644,7 +2688,9 @@
     if (preconfigInput) {
       preconfigInput.placeholder = ch.channel === "telegram"
         ? "输入 Telegram 用户 ID（如 123456789）或群 Chat ID（如 -1001234567890）"
-        : "输入成员 ID（如 wo...）或群 ID（如 wr...）";
+        : (ch.channel === "kook"
+            ? "输入 KOOK 用户 ID（私聊）或文字频道 ID（群聊），纯数字将自动补 kook_ 前缀"
+            : "输入成员 ID（如 wo...）或群 ID（如 wr...）");
     }
 
     // 3. 新窗口默认权限组条
@@ -3332,11 +3378,16 @@
 
     const meta = CHANNEL_META.find(function (m) { return m.kind === d.channel; }) || CHANNEL_META[0];
     const isTg = d.channel === "telegram";
+    const isKook = d.channel === "kook";
+    const isTokenOnly = isTg || isKook;
     if (el("ch-modal-appid-field")) {
-      el("ch-modal-appid-field").classList.toggle("hidden", isTg);
+      el("ch-modal-appid-field").classList.toggle("hidden", isTokenOnly);
     }
     if (el("ch-modal-proxy-field")) {
       el("ch-modal-proxy-field").classList.toggle("hidden", !isTg);
+    }
+    if (el("ch-modal-verify-row")) {
+      el("ch-modal-verify-row").classList.toggle("hidden", !isTokenOnly);
     }
     if (el("lbl-ch-modal-appid")) {
       el("lbl-ch-modal-appid").textContent = meta.idLabel || "Bot ID";
@@ -3353,7 +3404,9 @@
         : "（未填写）";
     }
     if (el("ch-modal-name")) {
-      el("ch-modal-name").placeholder = isTg ? "例如：Telegram · 随身助手" : "例如：企业微信 · 办公助手";
+      el("ch-modal-name").placeholder = isTg
+        ? "例如：Telegram · 随身助手"
+        : (isKook ? "例如：KOOK · 个人中枢" : "例如：企业微信 · 办公助手");
       if (document.activeElement !== el("ch-modal-name")) {
         el("ch-modal-name").value = d.name || "";
       }
@@ -3362,9 +3415,11 @@
       el("ch-modal-appid").value = d.app_id || "";
     }
     if (el("ch-modal-secret")) {
-      el("ch-modal-secret").placeholder = isTg
-        ? (isEdit ? "留空保持本地已保存 Token 不变，输入新值可替换" : "粘贴 BotFather 颁发的 Bot Token，如 123456:ABC...")
-        : "留空表示保持本地已保存密钥不变";
+      el("ch-modal-secret").placeholder = isKook
+        ? (isEdit ? "留空保持本地已保存 Token 不变，输入新值可替换" : "粘贴 KOOK 开发者中心颁发的 Bot Token")
+        : (isTg
+            ? (isEdit ? "留空保持本地已保存 Token 不变，输入新值可替换" : "粘贴 BotFather 颁发的 Bot Token，如 123456:ABC...")
+            : "留空表示保持本地已保存密钥不变");
       if (document.activeElement !== el("ch-modal-secret")) {
         el("ch-modal-secret").value = d.secret || "";
       }
@@ -3380,6 +3435,9 @@
           + (fb.status === "ok" ? " is-ok" : (fb.status === "error" ? " is-error" : ""));
       } else if (isTg && d.bot_username) {
         el("ch-modal-tg-feedback").textContent = "已校验机器人：@" + String(d.bot_username).replace(/^@+/, "");
+        el("ch-modal-tg-feedback").className = "ch-modal-tg-feedback is-ok";
+      } else if (isKook && d.bot_username) {
+        el("ch-modal-tg-feedback").textContent = "已校验 KOOK 机器人：" + String(d.bot_username);
         el("ch-modal-tg-feedback").className = "ch-modal-tg-feedback is-ok";
       } else {
         el("ch-modal-tg-feedback").textContent = "";
@@ -3452,6 +3510,51 @@
         if (res && res.status_code === 0 && res.data) {
           const uname = res.data.username ? String(res.data.username).replace(/^@+/, "") : "";
           const label = uname ? ("@" + uname) : (res.data.first_name || "Telegram 机器人");
+          const msg = "连接成功 · 已识别 " + label;
+          if (typeof opts.onSuccess === "function") {
+            opts.onSuccess(res.data, msg);
+          }
+          showToast(msg);
+        } else {
+          const errMsg = (res && res.status_msg) ? res.status_msg : "连接校验失败";
+          if (typeof opts.onError === "function") {
+            opts.onError(errMsg);
+          }
+          showToast(errMsg);
+        }
+      })
+      .catch(function (err) {
+        const errMsg = "测试连接失败：" + ((err && err.message) ? err.message : "网络异常");
+        if (typeof opts.onError === "function") {
+          opts.onError(errMsg);
+        }
+        showToast(errMsg);
+      })
+      .finally(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "测试连接";
+        }
+      });
+  }
+
+  function runKookVerifyRequest(opts) {
+    const btn = opts.buttonEl;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "测试中...";
+    }
+    if (typeof opts.onStart === "function") {
+      opts.onStart();
+    }
+    apiPost("/api/channels/kook/verify", {
+      bot_id: opts.botId || "",
+      channel_id: opts.channelId || "",
+      bot_token: opts.token || ""
+    })
+      .then(function (res) {
+        if (res && res.status_code === 0 && res.data) {
+          const label = res.data.display_tag || res.data.username || "KOOK 机器人";
           const msg = "连接成功 · 已识别 " + label;
           if (typeof opts.onSuccess === "function") {
             opts.onSuccess(res.data, msg);
@@ -3560,18 +3663,21 @@
       return;
     }
     const d = channelModalState.draft;
-    const shortLabels = { wecom: "企业微信", telegram: "Telegram", feishu: "飞书", dingtalk: "钉钉" };
+    const shortLabels = { wecom: "企业微信", telegram: "Telegram", kook: "KOOK", feishu: "飞书", dingtalk: "钉钉" };
     const cleanName = String(el("ch-modal-name") ? el("ch-modal-name").value : d.name || "").trim()
       || ((shortLabels[d.channel] || d.channel) + " · " + ((botDraft.name || "").trim() || "新渠道"));
+    const isTokenOnly = d.channel === "telegram" || d.channel === "kook";
     const nextChannel = {
       id: d.id || ("ch_" + Date.now().toString(36)),
       name: cleanName,
       channel: d.channel || "wecom",
       enabled: Boolean(el("ch-modal-enabled") ? el("ch-modal-enabled").checked : d.enabled),
-      app_id: d.channel === "telegram" ? "" : String(el("ch-modal-appid") ? el("ch-modal-appid").value : d.app_id || "").trim(),
+      app_id: isTokenOnly ? "" : String(el("ch-modal-appid") ? el("ch-modal-appid").value : d.app_id || "").trim(),
       secret: String(el("ch-modal-secret") ? el("ch-modal-secret").value : d.secret || "").trim(),
       proxy_url: d.channel === "telegram" ? String(el("ch-modal-proxy") ? el("ch-modal-proxy").value : d.proxy_url || "").trim() : "",
-      bot_username: d.channel === "telegram" ? String(d.bot_username || "").trim().replace(/^@+/, "") : "",
+      bot_username: d.channel === "telegram"
+        ? String(d.bot_username || "").trim().replace(/^@+/, "")
+        : (d.channel === "kook" ? String(d.bot_username || "").trim() : ""),
       default_permission_group_id: d.default_permission_group_id || "guest",
       window_configs: Array.isArray(d.window_configs) ? d.window_configs : []
     };
@@ -9782,15 +9888,18 @@
     });
     const cleanChannels = (botDraft.channels || []).map(function (ch) {
       const isTg = ch.channel === "telegram";
+      const isKook = ch.channel === "kook";
       return {
         id: String(ch.id || "").trim(),
         name: String(ch.name || "").trim() || channelName(ch.channel || "wecom"),
         channel: ch.channel || "wecom",
         enabled: Boolean(ch.enabled),
-        app_id: isTg ? "" : String(ch.app_id || "").trim(),
+        app_id: (isTg || isKook) ? "" : String(ch.app_id || "").trim(),
         secret: String(ch.secret || "").trim(),
         proxy_url: isTg ? String(ch.proxy_url || "").trim() : "",
-        bot_username: isTg ? String(ch.bot_username || "").trim().replace(/^@+/, "") : "",
+        bot_username: isTg
+          ? String(ch.bot_username || "").trim().replace(/^@+/, "")
+          : (isKook ? String(ch.bot_username || "").trim() : ""),
         default_permission_group_id: String(ch.default_permission_group_id || "guest").trim(),
         window_configs: (ch.window_configs || []).map(function (wc) {
           return {
@@ -10566,7 +10675,7 @@
     if (el("ch-tg-token-input")) {
       el("ch-tg-token-input").addEventListener("input", function () {
         const ch = getActiveBotChannel();
-        if (!ch || ch.channel !== "telegram") {
+        if (!ch || (ch.channel !== "telegram" && ch.channel !== "kook")) {
           return;
         }
         ch.secret = el("ch-tg-token-input").value.trim();
@@ -10592,12 +10701,37 @@
     if (el("btn-ch-tg-verify")) {
       el("btn-ch-tg-verify").addEventListener("click", function () {
         const ch = getActiveBotChannel();
-        if (!ch || ch.channel !== "telegram" || !botDraft) {
+        if (!ch || (ch.channel !== "telegram" && ch.channel !== "kook") || !botDraft) {
           return;
         }
         const tokVal = el("ch-tg-token-input") ? el("ch-tg-token-input").value.trim() : (ch.secret || "");
-        const proxyVal = el("ch-tg-proxy-input") ? el("ch-tg-proxy-input").value.trim() : (ch.proxy_url || "");
         const fbKey = String(botDraft.id || "") + ":" + String(ch.id || "");
+        if (ch.channel === "kook") {
+          runKookVerifyRequest({
+            botId: botDraft.id,
+            channelId: ch.id,
+            token: tokVal,
+            buttonEl: el("btn-ch-tg-verify"),
+            onStart: function () {
+              telegramInlineFeedback[fbKey] = { status: "testing", message: "正在调用 KOOK user/me 校验连通性..." };
+              renderBotChannelsTab();
+            },
+            onSuccess: function (data, msg) {
+              if (data && (data.display_tag || data.username)) {
+                ch.bot_username = String(data.display_tag || data.username);
+              }
+              telegramInlineFeedback[fbKey] = { status: "ok", message: msg };
+              renderBotChannelsTab();
+              updateBotDirtyBadge();
+            },
+            onError: function (errMsg) {
+              telegramInlineFeedback[fbKey] = { status: "error", message: errMsg };
+              renderBotChannelsTab();
+            }
+          });
+          return;
+        }
+        const proxyVal = el("ch-tg-proxy-input") ? el("ch-tg-proxy-input").value.trim() : (ch.proxy_url || "");
         runTelegramVerifyRequest({
           botId: botDraft.id,
           channelId: ch.id,
@@ -10877,6 +11011,30 @@
         }
         const d = channelModalState.draft;
         const tokVal = el("ch-modal-secret") ? el("ch-modal-secret").value.trim() : (d.secret || "");
+        if (d.channel === "kook") {
+          runKookVerifyRequest({
+            botId: botDraft.id,
+            channelId: channelModalState.editIndex >= 0 ? d.id : "",
+            token: tokVal,
+            buttonEl: el("btn-ch-modal-tg-verify"),
+            onStart: function () {
+              channelModalState.verifyFeedback = { status: "testing", message: "正在测试 KOOK 连接..." };
+              renderChannelCredModal();
+            },
+            onSuccess: function (data, msg) {
+              if (data && (data.display_tag || data.username)) {
+                d.bot_username = String(data.display_tag || data.username);
+              }
+              channelModalState.verifyFeedback = { status: "ok", message: msg };
+              renderChannelCredModal();
+            },
+            onError: function (errMsg) {
+              channelModalState.verifyFeedback = { status: "error", message: errMsg };
+              renderChannelCredModal();
+            }
+          });
+          return;
+        }
         const proxyVal = el("ch-modal-proxy") ? el("ch-modal-proxy").value.trim() : (d.proxy_url || "");
         runTelegramVerifyRequest({
           botId: botDraft.id,
@@ -11780,9 +11938,8 @@
         if (targetBot) {
           selectBot(targetBot, { resetSubTab: false });
           if (activeSess && botDraft && Array.isArray(botDraft.channels)) {
-            const wantKind = window.HaroUiHelpers.formatChannelShortLabel(activeSess.channel, activeSess.session_key) === "Telegram"
-              ? "telegram"
-              : "wecom";
+            const shortLbl = window.HaroUiHelpers.formatChannelShortLabel(activeSess.channel, activeSess.session_key);
+            const wantKind = shortLbl === "Telegram" ? "telegram" : (shortLbl === "KOOK" ? "kook" : "wecom");
             const matchedCh = botDraft.channels.find(function (c) { return c && c.channel === wantKind; });
             if (matchedCh) {
               activeChannelId = matchedCh.id;

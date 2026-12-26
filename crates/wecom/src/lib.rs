@@ -1,10 +1,15 @@
 pub mod incoming;
 pub mod contacts;
+pub mod kook;
 pub mod media;
 pub mod telegram;
 pub mod wecom;
 
 pub use contacts::WeComDirectoryClient;
+pub use kook::{
+    parse_kook_event, parse_kook_target_id, redact_kook_secret, split_kook_message,
+    verify_kook_bot_token, KookBotIdentity, KookChannel, MAX_KOOK_MESSAGE_CHARS,
+};
 pub use media::{
     detect_image_format, md5_hex, validate_image_path_and_load, ImageFormat, ValidatedImage,
     MAX_IMAGE_BYTES,
@@ -190,6 +195,24 @@ impl ChannelManager {
                         .unwrap()
                         .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
                 }
+                ChannelKind::Kook => {
+                    if ch_cfg.secret.trim().is_empty() {
+                        continue;
+                    }
+                    let ch = Arc::new(kook::KookChannel::new());
+                    if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
+                        tracing::warn!(
+                            bot_id = %normalized.id,
+                            channel_id = %ch_cfg.id,
+                            error = %e,
+                            "KOOK 渠道启动失败，已记录状态供面板展示"
+                        );
+                    }
+                    self.channels
+                        .lock()
+                        .unwrap()
+                        .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                }
                 ChannelKind::Feishu | ChannelKind::DingTalk => {}
             }
         }
@@ -308,6 +331,7 @@ impl ChannelManager {
         let ch_runtime = self.channel_runtime_map(settings);
         let mut wecom_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
         let mut telegram_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
+        let mut kook_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
         let mut feishu_enabled = false;
         let mut feishu_configured = false;
         let mut ding_enabled = false;
@@ -317,6 +341,7 @@ impl ChannelManager {
                 match c.channel {
                     ChannelKind::WeCom => wecom_channels_cfg.push((b, c)),
                     ChannelKind::Telegram => telegram_channels_cfg.push((b, c)),
+                    ChannelKind::Kook => kook_channels_cfg.push((b, c)),
                     ChannelKind::Feishu => {
                         feishu_enabled |= c.enabled;
                         feishu_configured |= !c.app_id.trim().is_empty();
@@ -363,6 +388,21 @@ impl ChannelManager {
                 .and_then(|st| st.last_error.clone())
         });
 
+        let kook_online = kook_channels_cfg.iter().any(|(b, c)| {
+            *ch_online
+                .get(&channel_runtime_key(&b.id, &c.id))
+                .unwrap_or(&false)
+        });
+        let kook_configured = kook_channels_cfg
+            .iter()
+            .any(|(_, c)| !c.secret.trim().is_empty());
+        let kook_enabled = kook_channels_cfg.iter().any(|(_, c)| c.enabled);
+        let kook_error = kook_channels_cfg.iter().find_map(|(b, c)| {
+            ch_runtime
+                .get(&channel_runtime_key(&b.id, &c.id))
+                .and_then(|st| st.last_error.clone())
+        });
+
         vec![
             ChannelInfo {
                 kind: ChannelKind::WeCom,
@@ -394,6 +434,23 @@ impl ChannelManager {
                     "已配置 Bot Token，正在连接 Telegram...".into()
                 } else {
                     "请在机器人「接入渠道」中新增 Telegram 渠道并填写 Bot Token".into()
+                },
+            },
+            ChannelInfo {
+                kind: ChannelKind::Kook,
+                display_name: ChannelKind::Kook.display_name().into(),
+                supported: true,
+                enabled: kook_enabled,
+                configured: kook_configured,
+                online: kook_online,
+                note: if kook_online {
+                    "官方 WebSocket 长连接在线，支持私聊、频道、流式刷新与发图".into()
+                } else if let Some(err) = kook_error {
+                    err
+                } else if kook_configured && kook_enabled {
+                    "已配置 Bot Token，正在连接 KOOK Gateway...".into()
+                } else {
+                    "请在机器人「接入渠道」中新增 KOOK 渠道并填写 Bot Token".into()
                 },
             },
             ChannelInfo {

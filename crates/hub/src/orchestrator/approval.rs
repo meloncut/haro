@@ -634,7 +634,9 @@ impl Orchestrator {
                 let Some(uid) = window.session_key.strip_prefix("dm:") else {
                     continue;
                 };
-                if (channel.channel == ChannelKind::Telegram) != uid.starts_with("tg_") {
+                if (channel.channel == ChannelKind::Telegram) != uid.starts_with("tg_")
+                    || (channel.channel == ChannelKind::Kook) != uid.starts_with("kook_")
+                {
                     continue;
                 }
                 if window.permission_group_id.as_deref() != Some(SUPER_ADMIN_GROUP_ID)
@@ -656,7 +658,10 @@ impl Orchestrator {
                 }
                 if channel.enabled
                     && bot.enabled
-                    && matches!(channel.channel, ChannelKind::WeCom | ChannelKind::Telegram)
+                    && matches!(
+                        channel.channel,
+                        ChannelKind::WeCom | ChannelKind::Telegram | ChannelKind::Kook
+                    )
                 {
                     if let Some(ch) =
                         self.channels
@@ -703,8 +708,9 @@ impl Orchestrator {
             || msg.chat_id != msg.sender_id
             || msg.chat_id.starts_with("sim_")
             || (msg.channel == "telegram") != msg.chat_id.starts_with("tg_")
+            || (msg.channel == "kook") != msg.chat_id.starts_with("kook_")
             || msg.explicit_trust_tier.is_some()
-            || !matches!(msg.channel.as_str(), "wecom" | "telegram")
+            || !matches!(msg.channel.as_str(), "wecom" | "telegram" | "kook")
         {
             return denied();
         }

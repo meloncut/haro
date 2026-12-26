@@ -36,6 +36,7 @@ impl Orchestrator {
             || key != format!("dm:{}", dm.chat_id)
             || dm.chat_id.starts_with("sim_")
             || dm.chat_id.starts_with("tg_")
+            || dm.chat_id.starts_with("kook_")
             || self.is_in_relay(key)
             || !bot.enabled
             || !bot.owner_user_ids.contains(&dm.chat_id)
@@ -60,6 +61,7 @@ impl Orchestrator {
         for g in self.store.received_wecom_groups(bot)? {
             if g.chat_id.starts_with("sim_")
                 || g.chat_id.starts_with("tg_")
+                || g.chat_id.starts_with("kook_")
                 || g.chat_id.is_empty()
                 || (!id.is_empty() && id != g.chat_id)
             {

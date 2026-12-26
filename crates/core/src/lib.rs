@@ -13,7 +13,7 @@ pub use config::{
     infer_channel_kind_from_session_key, is_desktop_dm_session_key, mask_secret_token,
     normalize_owner_user_ids, normalize_telegram_username, redact_proxy_credentials,
     validate_proxy_url_format, AppSettings, BotChannelConfig, BotPermissionGroup, BotProfile,
-    ChannelWindowConfig, EffectivePermission, SpaceGovernanceSettings, TelegramConfig,
+    ChannelWindowConfig, EffectivePermission, KookConfig, SpaceGovernanceSettings, TelegramConfig,
     DESKTOP_DM_PREFIX, DESKTOP_OWNER_PREFIX, GUEST_GROUP_ID, PRIMARY_CHANNEL_ID, READONLY_GROUP_ID,
     SUPER_ADMIN_GROUP_ID,
 };

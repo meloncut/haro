@@ -186,6 +186,7 @@ fn channel_short_zh(kind: ChannelKind) -> &'static str {
     match kind {
         ChannelKind::WeCom => "企业微信",
         ChannelKind::Telegram => "Telegram",
+        ChannelKind::Kook => "KOOK",
         ChannelKind::Feishu => "飞书",
         ChannelKind::DingTalk => "钉钉",
     }
@@ -226,7 +227,7 @@ pub fn normalize_telegram_username(raw: &str) -> String {
         .collect()
 }
 
-/// 根据 `session_key` 或 `chat_id` 推断入口平台类型（`dm:tg_*` / `group:tg_*` -> `Telegram`）。
+/// 根据 `session_key` 或 `chat_id` 推断入口平台类型（`dm:tg_*`/`group:tg_*` -> `Telegram`，`dm:kook_*`/`group:kook_*` -> `Kook`）。
 pub fn infer_channel_kind_from_session_key(session_key: &str) -> Option<ChannelKind> {
     let sk = session_key.trim();
     let chat_id = sk
@@ -235,6 +236,8 @@ pub fn infer_channel_kind_from_session_key(session_key: &str) -> Option<ChannelK
         .unwrap_or(sk);
     if chat_id.starts_with("tg_") {
         Some(ChannelKind::Telegram)
+    } else if chat_id.starts_with("kook_") {
+        Some(ChannelKind::Kook)
     } else {
         None
     }
@@ -335,6 +338,11 @@ fn is_raw_telegram_numeric_id(raw: &str) -> bool {
     }
     let digits = clean.strip_prefix('-').unwrap_or(clean);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_raw_kook_numeric_id(raw: &str) -> bool {
+    let clean = raw.trim();
+    !clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn normalize_custom_rules(rules: &[String]) -> Vec<String> {
@@ -546,6 +554,11 @@ impl BotProfile {
                         .iter()
                         .position(|c| c.channel == ChannelKind::Telegram)
                         .unwrap_or(0)
+                } else if uid.starts_with("kook_") {
+                    self.channels
+                        .iter()
+                        .position(|c| c.channel == ChannelKind::Kook)
+                        .unwrap_or(0)
                 } else {
                     self.channels
                         .iter()
@@ -743,6 +756,11 @@ impl BotProfile {
                         .iter()
                         .position(|c| c.channel == ChannelKind::Telegram)
                         .unwrap_or(0)
+                } else if uid.starts_with("kook_") {
+                    self.channels
+                        .iter()
+                        .position(|c| c.channel == ChannelKind::Kook)
+                        .unwrap_or(0)
                 } else {
                     self.channels
                         .iter()
@@ -818,6 +836,12 @@ impl BotProfile {
                 {
                     let prefix = if is_group { "group:" } else { "dm:" };
                     wc.session_key = format!("{prefix}tg_{raw_target_id}");
+                } else if ch.channel == ChannelKind::Kook
+                    && !raw_target_id.starts_with("kook_")
+                    && is_raw_kook_numeric_id(raw_target_id)
+                {
+                    let prefix = if is_group { "group:" } else { "dm:" };
+                    wc.session_key = format!("{prefix}kook_{raw_target_id}");
                 }
                 if let Some(ref gid) = wc.permission_group_id {
                     let clean_gid = gid.trim();
@@ -1438,6 +1462,16 @@ pub struct TelegramConfig {
     pub bot_username: String,
 }
 
+/// KOOK（开黑啦）官方 Bot API WebSocket 长连接配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KookConfig {
+    pub enabled: bool,
+    #[serde(default)]
+    pub bot_token: String,
+    #[serde(default)]
+    pub bot_username: String,
+}
+
 /// 飞书机器人配置（架构预留，后续版本接入）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FeishuConfig {
@@ -1460,6 +1494,8 @@ pub struct ChannelsConfig {
     pub wecom: WeComConfig,
     #[serde(default)]
     pub telegram: TelegramConfig,
+    #[serde(default)]
+    pub kook: KookConfig,
     pub feishu: FeishuConfig,
     pub dingtalk: DingTalkConfig,
 }
@@ -1475,6 +1511,7 @@ impl Default for ChannelsConfig {
                 corp_secret: String::new(),
             },
             telegram: TelegramConfig::default(),
+            kook: KookConfig::default(),
             feishu: FeishuConfig::default(),
             dingtalk: DingTalkConfig::default(),
         }
@@ -2301,6 +2338,7 @@ impl AppSettings {
         copy.channels.telegram.bot_token.clear();
         copy.channels.telegram.proxy_url =
             redact_proxy_credentials(&copy.channels.telegram.proxy_url);
+        copy.channels.kook.bot_token.clear();
         copy.channels.feishu.app_secret.clear();
         copy.channels.dingtalk.client_secret.clear();
         for bot in &mut copy.bots {
