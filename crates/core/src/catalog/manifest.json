@@ -1,0 +1,567 @@
+{
+  "source_snapshot_at": "2026-12-11T20:35:00+08:00",
+  "preview_only": false,
+  "theme": {
+    "theme_key": "haro",
+    "theme_id": "theme-haro",
+    "name": "Haro 应用研发",
+    "summary": "哈罗数字员工桌面控制台、通信底座、自主研发工作流与架构演进",
+    "color": "#0f9d76"
+  },
+  "legacy_theme_ids": [
+    "theme-desktop",
+    "theme-mobile",
+    "theme-engineering",
+    "theme-research"
+  ],
+  "legacy_epic_map": {
+    "epic-brand": "epic-visual-board",
+    "epic-board": "epic-visual-board",
+    "epic-epic-board": "epic-visual-board",
+    "epic-delivery": "epic-foundation",
+    "epic-reliability": "epic-foundation",
+    "epic-evolution": "epic-workflow-evolution",
+    "epic-worktree": "epic-workflow-evolution",
+    "epic-business": "epic-workflow-evolution",
+    "epic-architecture": "epic-arch-mobile",
+    "epic-mobile-route": "epic-arch-mobile"
+  },
+  "groups": [
+    [
+      "haro",
+      "Haro 应用研发",
+      "visual-board",
+      "界面视觉与看板演进",
+      [6, 7, 16, 17, 19, 20, 21, 22, 23, 25, 26, 33, 34, 35, 36]
+    ],
+    [
+      "haro",
+      "Haro 应用研发",
+      "foundation",
+      "底座通信与稳定性",
+      [8, 9, 15, 18, 29, 30, 31, 32]
+    ],
+    [
+      "haro",
+      "Haro 应用研发",
+      "workflow-evolution",
+      "自主研发工作流与自进化",
+      [1, 2, 3, 10, 11, 12, 13, 14]
+    ],
+    [
+      "haro",
+      "Haro 应用研发",
+      "arch-mobile",
+      "架构演进与移动上云调研",
+      [4, 5, 24, 27, 28]
+    ]
+  ],
+  "assignments": [
+    {
+      "short_id": 1,
+      "task_id": "T-20261211-001-b0c8",
+      "title": "排查自进化 skill 及 Rust 版软件待审核状态",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "技能自进化排查、分析与优化落地属于自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 2,
+      "task_id": "T-20261211-002-6197",
+      "title": "分析自进化 skill 模块的优化空间",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "技能自进化排查、分析与优化落地属于自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 3,
+      "task_id": "T-20261211-003-e6e6",
+      "title": "实施自进化 skill 核心短板与审核体验优化（1-8项）",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "技能自进化排查、分析与优化落地属于自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 4,
+      "task_id": "T-20261211-004-1b39",
+      "title": "对比 DeepSeek Super Agent Prototype 分析系统优化空间",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "arch-mobile",
+      "epic_title": "架构演进与移动上云调研",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "系统架构梳理、外部产品对照与移动上云路线调研均服务 Haro 架构演进。"
+    },
+    {
+      "short_id": 5,
+      "task_id": "T-20261211-001-59d0",
+      "title": "梳理并绘制数字员工中枢当前架构图",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "arch-mobile",
+      "epic_title": "架构演进与移动上云调研",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "系统架构梳理、外部产品对照与移动上云路线调研均服务 Haro 架构演进。"
+    },
+    {
+      "short_id": 6,
+      "task_id": "T-20261211-002-6fa7",
+      "title": "更换应用名称与高清图标并重新打包重启",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 7,
+      "task_id": "T-20261211-001-f9b4",
+      "title": "生成粗颗粒像素风 Haro 图标预览图",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 8,
+      "task_id": "T-20261211-002-9a84",
+      "title": "接通企微直接发送图片能力并重新打包重启",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 9,
+      "task_id": "T-20261211-001-3db0",
+      "title": "改为任务结单经总管统一汇报并加自迭代串行锁",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 10,
+      "task_id": "T-20261211-001-265c",
+      "title": "查找 Codex Development Skill 并分析独立自主化优化空间",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "独立 Worktree 研发工作流与技能自进化同属自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 11,
+      "task_id": "T-20261211-002-c433",
+      "title": "查看飞书群消息与紫炜的文档并总结",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "单次文档与协作核查并入自主研发工作流与自进化，不为孤立查询单独拆史诗。"
+    },
+    {
+      "short_id": 12,
+      "task_id": "T-20261211-003-2511",
+      "title": "打造并安装 Antigravity 专属独立 Worktree 开发 Skill",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "独立 Worktree 研发工作流与技能自进化同属自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 13,
+      "task_id": "T-20261211-004-c070",
+      "title": "精简与补强 autonomous-worktree-dev 整体分析",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "独立 Worktree 研发工作流与技能自进化同属自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 14,
+      "task_id": "T-20261211-005-af55",
+      "title": "落地精简并补强 autonomous-worktree-dev 技能",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "workflow-evolution",
+      "epic_title": "自主研发工作流与自进化",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "独立 Worktree 研发工作流与技能自进化同属自主研发工作流与自进化主线。"
+    },
+    {
+      "short_id": 15,
+      "task_id": "T-20261211-006-a86c",
+      "title": "发送像素风 Haro 头像并核查发图工具状态",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 16,
+      "task_id": "T-20261211-007-3b16",
+      "title": "对照原版高达 Haro 制作 4 套粗颗粒像素风图标供挑选",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "failed",
+      "archived": true,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 17,
+      "task_id": "T-20261211-001-85d4",
+      "title": "对照原版高达 Haro 制作 4 套粗颗粒像素风图标并直接发图",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 18,
+      "task_id": "T-20261211-002-4a04",
+      "title": "归拢散落任务会话至企微任务项目并升级归属逻辑",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 19,
+      "task_id": "T-20261211-003-c505",
+      "title": "制作 4 套极简纯线条无填色高达 Haro 图标并直接发图",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 20,
+      "task_id": "T-20261211-004-e1e9",
+      "title": "将方形圆角 Haro 线条图精修为哈罗绿像素线稿并发图",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 21,
+      "task_id": "T-20261211-005-fb70",
+      "title": "将版本二哈罗绿像素图标改为透明底并打包重启 Haro.app",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 22,
+      "task_id": "T-20261211-001-d2f0",
+      "title": "任务看板卡片化改造（第一段：调研出方案与界面草图）",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 23,
+      "task_id": "T-20261211-002-4ed1",
+      "title": "任务看板卡片化改造（第二段：开发测试打包重启）",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 24,
+      "task_id": "T-20261211-003-5da0",
+      "title": "调研 T3 Code 并与 Haro 对比功能优劣",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "arch-mobile",
+      "epic_title": "架构演进与移动上云调研",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "系统架构梳理、外部产品对照与移动上云路线调研均服务 Haro 架构演进。"
+    },
+    {
+      "short_id": 25,
+      "task_id": "T-20261211-001-062a",
+      "title": "全局排查企微ID露出与界面美化出方案",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 26,
+      "task_id": "T-20261211-002-365b",
+      "title": "去企微ID露出与界面双色美化重启",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 27,
+      "task_id": "T-20261211-003-ea48",
+      "title": "调研 Haro 移动版可行方案与推荐路线",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "arch-mobile",
+      "epic_title": "架构演进与移动上云调研",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "系统架构梳理、外部产品对照与移动上云路线调研均服务 Haro 架构演进。"
+    },
+    {
+      "short_id": 28,
+      "task_id": "T-20261211-004-c429",
+      "title": "调研阿里云ECS及8G以上配置价格",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "arch-mobile",
+      "epic_title": "架构演进与移动上云调研",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "系统架构梳理、外部产品对照与移动上云路线调研均服务 Haro 架构演进。"
+    },
+    {
+      "short_id": 29,
+      "task_id": "T-20261211-001-b4da",
+      "title": "加 Haro 单实例防重复启动保护",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 30,
+      "task_id": "T-20261211-002-4ff7",
+      "title": "排查双进程与会话项目变动原因",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "cancelled",
+      "archived": true,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 31,
+      "task_id": "T-20261211-001-855d",
+      "title": "续查会话项目变动并收尾单实例保护",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 32,
+      "task_id": "T-20261211-001-9735",
+      "title": "修复会话防裂误结单与分组清理",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "foundation",
+      "epic_title": "底座通信与稳定性",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "企微发图通道、统一结单、单实例保护与会话防裂同属底座通信与稳定性主线。"
+    },
+    {
+      "short_id": 33,
+      "task_id": "T-20261211-001-802f",
+      "title": "设计三层史诗看板与自动归类归档方案",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 34,
+      "task_id": "T-20261211-002-edce",
+      "title": "开发三层史诗看板并自动归类历史数据",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 35,
+      "task_id": "T-20261211-003-904c",
+      "title": "接手收尾三层史诗看板并打包上线",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "done",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "品牌图标、卡片双色美化与树形时间轴三层看板同属界面视觉与看板演进主线。"
+    },
+    {
+      "short_id": 36,
+      "task_id": "T-20261211-001-8c4c",
+      "title": "重做树形时间轴看板并收拢主题史诗",
+      "theme_key": "haro",
+      "theme_title": "Haro 应用研发",
+      "epic_key": "visual-board",
+      "epic_title": "界面视觉与看板演进",
+      "status": "running",
+      "archived": false,
+      "confidence_label": "高",
+      "reason": "重做树形时间轴三栏看板与收拢主题史诗是界面视觉与看板演进的延续。"
+    }
+  ],
+  "verified_sessions": [
+    {
+      "id": "221b774e-3dfb-400f-a861-3d7b7214fd83",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978091 nanos:550078000} last_user_view_time:{seconds:1796978086 nanos:25000000}"
+    },
+    {
+      "id": "171bd1c9-eecb-44ed-bd0c-fedd49a91cfd",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978093 nanos:836156000} last_user_view_time:{seconds:1796978084 nanos:371000000}"
+    },
+    {
+      "id": "74299f01-9eb1-4bfd-bf4f-f8de57a2df67",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978090 nanos:121789000} last_user_view_time:{seconds:1796975151 nanos:504000000}"
+    },
+    {
+      "id": "53646818-52b3-48a5-a71a-d30aa3468ad9",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978088 nanos:641955000} last_user_view_time:{seconds:1796975150 nanos:331000000}"
+    },
+    {
+      "id": "7e168be3-6632-4edf-b6fb-352aae7b8e4e",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978087 nanos:247642000} last_user_view_time:{seconds:1796978087 nanos:274000000}"
+    },
+    {
+      "id": "ab03efb7-98a4-4521-b35a-60b749c7115a",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978090 nanos:747151000} last_user_view_time:{seconds:1796976485 nanos:951000000}"
+    },
+    {
+      "id": "9821611d-d677-4cde-b395-0b80f226977f",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978089 nanos:440642000} last_user_view_time:{seconds:1796975150 nanos:817000000}"
+    },
+    {
+      "id": "58e60d8a-8647-4471-92ea-463b1fcc473e",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978092 nanos:247852000} last_user_view_time:{seconds:1796976492 nanos:689000000}"
+    },
+    {
+      "id": "1da65b56-1aab-478b-84fc-4e50e07d4e71",
+      "text": "title:\"[哈罗] 私聊 · 主人\" archived:true archival_status_timestamp:{seconds:1796978092 nanos:916821000} last_user_view_time:{seconds:1796978084 nanos:912000000}"
+    }
+  ]
+}

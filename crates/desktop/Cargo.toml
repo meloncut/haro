@@ -1,0 +1,23 @@
+[package]
+name = "wecom-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+wecom-core.workspace = true
+wecom-server.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

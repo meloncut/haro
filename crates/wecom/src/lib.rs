@@ -1,0 +1,748 @@
+pub mod incoming;
+pub mod contacts;
+pub mod media;
+pub mod telegram;
+pub mod wecom;
+
+pub use contacts::WeComDirectoryClient;
+pub use media::{
+    detect_image_format, md5_hex, validate_image_path_and_load, ImageFormat, ValidatedImage,
+    MAX_IMAGE_BYTES,
+};
+pub use telegram::{
+    build_telegram_http_client, detect_telegram_mention, format_telegram_user_name,
+    parse_telegram_chat_id, parse_telegram_update, redact_telegram_secret, split_telegram_message,
+    verify_telegram_bot_token, TelegramBotIdentity, TelegramChannel, MAX_TELEGRAM_MESSAGE_UTF16,
+};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use wecom_core::{
+    infer_channel_kind_from_session_key, AppSettings, BotChannelConfig, BotProfile, ChannelInfo,
+    ChannelKind, ChatType, InboundMessage, PRIMARY_CHANNEL_ID,
+};
+
+const SESSION_BOT_TTL: Duration = Duration::from_secs(86_400);
+const MAX_SESSION_BOT_ENTRIES: usize = 2048;
+
+pub type InboundCallback = Arc<dyn Fn(InboundMessage) + Send + Sync>;
+
+/// 单个渠道连接实例的实时运行态（供前端「接入渠道」面板展示在线状态、已校验 `@username` 与脱敏失败原因）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelRuntimeStatus {
+    pub online: bool,
+    #[serde(default)]
+    pub bot_username: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// 统一消息入口通道抽象：已实现企业微信与 Telegram 官方长轮询，飞书与钉钉按同一协议预留扩展位。
+#[async_trait]
+pub trait ChannelAdapter: Send + Sync {
+    fn kind(&self) -> ChannelKind;
+    fn is_online(&self) -> bool;
+    fn runtime_status(&self) -> ChannelRuntimeStatus {
+        ChannelRuntimeStatus {
+            online: self.is_online(),
+            bot_username: None,
+            last_error: None,
+        }
+    }
+    async fn start_bot(&self, bot: BotProfile, on_inbound: InboundCallback) -> Result<()>;
+    async fn stop(&self);
+    async fn start_stream(&self, _session_key: &str, _initial_text: &str) -> bool {
+        false
+    }
+    async fn update_stream(&self, _session_key: &str, _text: &str) -> bool {
+        false
+    }
+    async fn finish_stream_empty(&self, _session_key: &str) {}
+    async fn send_reply(
+        &self,
+        session_key: &str,
+        chat_type: ChatType,
+        chat_id: &str,
+        text: &str,
+    ) -> bool;
+    fn send_proactive(&self, _chat_id: &str, _text: &str) -> bool {
+        false
+    }
+    async fn send_proactive_async(&self, _chat_id: &str, _text: &str) -> bool {
+        false
+    }
+    async fn send_proactive_checked(&self, _chat_id: &str, _text: &str) -> Result<()> {
+        anyhow::bail!("当前入口通道暂不支持主动发送消息")
+    }
+    async fn send_group_image(
+        &self, _chat_id: &str, _filename: &str, _bytes: &[u8],
+        _check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<String> {
+        anyhow::bail!("当前通道不支持跨群图片")
+    }
+    async fn send_image(
+        &self,
+        _session_key: &str,
+        _chat_type: ChatType,
+        _chat_id: &str,
+        _filename: &str,
+        _bytes: &[u8],
+    ) -> Result<String> {
+        anyhow::bail!("当前入口通道暂不支持直接发送图片")
+    }
+}
+
+pub fn channel_runtime_key(bot_id: &str, channel_id: &str) -> String {
+    format!("{}:{}", bot_id.trim(), channel_id.trim())
+}
+
+/// 多机器人多渠道入口管理器：支持每个机器人并行接入企微与 Telegram 渠道，按 `(bot_id, channel_id)` 独立热重载与路由回信。
+#[derive(Clone)]
+pub struct ChannelManager {
+    channels: Arc<Mutex<HashMap<String, Arc<dyn ChannelAdapter>>>>,
+    session_route: Arc<Mutex<HashMap<String, (String, Instant)>>>,
+}
+
+impl Default for ChannelManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChannelManager {
+    pub fn new() -> Self {
+        Self {
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            session_route: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn start_all(&self, settings: &AppSettings, on_inbound: InboundCallback) {
+        let mut s = settings.clone();
+        s.normalize_bots_preserving_empty();
+        for bot in s.bots {
+            self.reload_bot(&bot, on_inbound.clone()).await;
+        }
+    }
+
+    /// 仅热重载单个机器人名下的所有渠道连接，绝不打断其他正在在线的机器人。
+    pub async fn reload_bot(&self, bot: &BotProfile, on_inbound: InboundCallback) {
+        self.stop_bot(&bot.id).await;
+        let mut normalized = bot.clone();
+        normalized.ensure_channels_and_permissions();
+
+        for ch_cfg in &normalized.channels {
+            if !ch_cfg.enabled {
+                continue;
+            }
+            let runtime_key = channel_runtime_key(&normalized.id, &ch_cfg.id);
+            let session_route = self.session_route.clone();
+            let bid = normalized.id.clone();
+            let cid = ch_cfg.id.clone();
+            let rkey = runtime_key.clone();
+            let cb = on_inbound.clone();
+            let wrapped: InboundCallback = Arc::new(move |mut msg| {
+                let sk = format!("{}:{}", msg.chat_type.as_str(), msg.chat_id);
+                record_session_bot(&session_route, sk, rkey.clone());
+                msg.bot_id = Some(bid.clone());
+                msg.channel_id = Some(cid.clone());
+                cb(msg);
+            });
+
+            match ch_cfg.channel {
+                ChannelKind::WeCom => {
+                    if ch_cfg.app_id.trim().is_empty() || ch_cfg.secret.trim().is_empty() {
+                        continue;
+                    }
+                    let mut single_bot = normalized.clone();
+                    single_bot.channel = ch_cfg.channel;
+                    single_bot.enabled = ch_cfg.enabled;
+                    single_bot.app_id = ch_cfg.app_id.clone();
+                    single_bot.secret = ch_cfg.secret.clone();
+
+                    let ch = Arc::new(wecom::WeComChannel::new());
+                    if ch.start_bot(single_bot, wrapped).await.is_ok() {
+                        self.channels
+                            .lock()
+                            .unwrap()
+                            .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                    }
+                }
+                ChannelKind::Telegram => {
+                    if ch_cfg.secret.trim().is_empty() {
+                        continue;
+                    }
+                    let ch = Arc::new(telegram::TelegramChannel::new());
+                    if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
+                        tracing::warn!(
+                            bot_id = %normalized.id,
+                            channel_id = %ch_cfg.id,
+                            error = %e,
+                            "Telegram 渠道启动失败，已记录状态供面板展示"
+                        );
+                    }
+                    self.channels
+                        .lock()
+                        .unwrap()
+                        .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                }
+                ChannelKind::Feishu | ChannelKind::DingTalk => {}
+            }
+        }
+    }
+
+    pub async fn stop_bot(&self, bot_id: &str) {
+        let prefix = format!("{}:", bot_id.trim());
+        let to_stop: Vec<Arc<dyn ChannelAdapter>> = {
+            let mut map = self.channels.lock().unwrap();
+            let keys: Vec<String> = map
+                .keys()
+                .filter(|k| k.as_str() == bot_id || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for ch in to_stop {
+            ch.stop().await;
+        }
+    }
+
+    pub async fn reload(&self, settings: &AppSettings, on_inbound: InboundCallback) {
+        self.stop_all().await;
+        self.start_all(settings, on_inbound).await;
+    }
+
+    pub async fn stop_all(&self) {
+        let all: Vec<Arc<dyn ChannelAdapter>> = self
+            .channels
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, ch)| ch)
+            .collect();
+        for ch in all {
+            ch.stop().await;
+        }
+    }
+
+    pub fn channel_online_map(&self, settings: &AppSettings) -> HashMap<String, bool> {
+        let map = self.channels.lock().unwrap();
+        let mut out = HashMap::new();
+        for bot in &settings.bots {
+            if bot.channels.is_empty() {
+                if !bot.channels_initialized {
+                    let rkey = channel_runtime_key(&bot.id, PRIMARY_CHANNEL_ID);
+                    let online = map
+                        .get(&rkey)
+                        .or_else(|| map.get(&bot.id))
+                        .is_some_and(|ch| ch.is_online());
+                    out.insert(rkey, online);
+                }
+            } else {
+                for ch_cfg in &bot.channels {
+                    let rkey = channel_runtime_key(&bot.id, &ch_cfg.id);
+                    let online = map
+                        .get(&rkey)
+                        .or_else(|| {
+                            (ch_cfg.id == PRIMARY_CHANNEL_ID)
+                                .then(|| map.get(&bot.id))
+                                .flatten()
+                        })
+                        .is_some_and(|ch| ch.is_online());
+                    out.insert(rkey, online);
+                }
+            }
+        }
+        out
+    }
+
+    /// 返回每个渠道的实时运行态（含在线状态、已校验 `@username` 与失败原因），供前端面板展示。
+    pub fn channel_runtime_map(
+        &self,
+        settings: &AppSettings,
+    ) -> HashMap<String, ChannelRuntimeStatus> {
+        let map = self.channels.lock().unwrap();
+        let mut out = HashMap::new();
+        for bot in &settings.bots {
+            for ch_cfg in &bot.channels {
+                let rkey = channel_runtime_key(&bot.id, &ch_cfg.id);
+                let mut status = map
+                    .get(&rkey)
+                    .or_else(|| {
+                        (ch_cfg.id == PRIMARY_CHANNEL_ID)
+                            .then(|| map.get(&bot.id))
+                            .flatten()
+                    })
+                    .map(|ch| ch.runtime_status())
+                    .unwrap_or_default();
+                if status.bot_username.is_none() && !ch_cfg.bot_username.trim().is_empty() {
+                    status.bot_username = Some(ch_cfg.bot_username.trim().to_string());
+                }
+                out.insert(rkey, status);
+            }
+        }
+        out
+    }
+
+    pub fn bot_online_map(&self, settings: &AppSettings) -> HashMap<String, bool> {
+        let map = self.channels.lock().unwrap();
+        settings
+            .bots
+            .iter()
+            .map(|b| {
+                let prefix = format!("{}:", b.id.trim());
+                let online = map
+                    .iter()
+                    .any(|(k, ch)| (k == &b.id || k.starts_with(&prefix)) && ch.is_online());
+                (b.id.clone(), online)
+            })
+            .collect()
+    }
+
+    pub fn list_status(&self, settings: &AppSettings) -> Vec<ChannelInfo> {
+        let ch_online = self.channel_online_map(settings);
+        let ch_runtime = self.channel_runtime_map(settings);
+        let mut wecom_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
+        let mut telegram_channels_cfg: Vec<(&BotProfile, &BotChannelConfig)> = Vec::new();
+        let mut feishu_enabled = false;
+        let mut feishu_configured = false;
+        let mut ding_enabled = false;
+        let mut ding_configured = false;
+        for b in &settings.bots {
+            for c in &b.channels {
+                match c.channel {
+                    ChannelKind::WeCom => wecom_channels_cfg.push((b, c)),
+                    ChannelKind::Telegram => telegram_channels_cfg.push((b, c)),
+                    ChannelKind::Feishu => {
+                        feishu_enabled |= c.enabled;
+                        feishu_configured |= !c.app_id.trim().is_empty();
+                    }
+                    ChannelKind::DingTalk => {
+                        ding_enabled |= c.enabled;
+                        ding_configured |= !c.app_id.trim().is_empty();
+                    }
+                }
+            }
+        }
+        let wecom_online = wecom_channels_cfg.iter().any(|(b, c)| {
+            *ch_online
+                .get(&channel_runtime_key(&b.id, &c.id))
+                .unwrap_or(&false)
+        });
+        let wecom_configured = wecom_channels_cfg
+            .iter()
+            .any(|(_, c)| !c.app_id.trim().is_empty() && !c.secret.trim().is_empty())
+            || settings.bots.iter().any(|b| {
+                !b.channels_initialized
+                    && b.channel == ChannelKind::WeCom
+                    && !b.app_id.trim().is_empty()
+                    && !b.secret.trim().is_empty()
+            });
+        let wecom_enabled = wecom_channels_cfg.iter().any(|(_, c)| c.enabled)
+            || settings
+                .bots
+                .iter()
+                .any(|b| !b.channels_initialized && b.channel == ChannelKind::WeCom && b.enabled);
+
+        let telegram_online = telegram_channels_cfg.iter().any(|(b, c)| {
+            *ch_online
+                .get(&channel_runtime_key(&b.id, &c.id))
+                .unwrap_or(&false)
+        });
+        let telegram_configured = telegram_channels_cfg
+            .iter()
+            .any(|(_, c)| !c.secret.trim().is_empty());
+        let telegram_enabled = telegram_channels_cfg.iter().any(|(_, c)| c.enabled);
+        let telegram_error = telegram_channels_cfg.iter().find_map(|(b, c)| {
+            ch_runtime
+                .get(&channel_runtime_key(&b.id, &c.id))
+                .and_then(|st| st.last_error.clone())
+        });
+
+        vec![
+            ChannelInfo {
+                kind: ChannelKind::WeCom,
+                display_name: ChannelKind::WeCom.display_name().into(),
+                supported: true,
+                enabled: wecom_enabled,
+                configured: wecom_configured,
+                online: wecom_online,
+                note: if wecom_online {
+                    "长连接在线，支持流式气泡与多渠道并行".into()
+                } else if wecom_configured && wecom_enabled {
+                    "已配置凭证，正在连接企业微信...".into()
+                } else {
+                    "请在机器人「接入渠道」中填写 Bot ID 与 Secret Key".into()
+                },
+            },
+            ChannelInfo {
+                kind: ChannelKind::Telegram,
+                display_name: ChannelKind::Telegram.display_name().into(),
+                supported: true,
+                enabled: telegram_enabled,
+                configured: telegram_configured,
+                online: telegram_online,
+                note: if telegram_online {
+                    "官方 Bot API 长轮询在线，支持私聊、群聊与发图".into()
+                } else if let Some(err) = telegram_error {
+                    err
+                } else if telegram_configured && telegram_enabled {
+                    "已配置 Bot Token，正在连接 Telegram...".into()
+                } else {
+                    "请在机器人「接入渠道」中新增 Telegram 渠道并填写 Bot Token".into()
+                },
+            },
+            ChannelInfo {
+                kind: ChannelKind::Feishu,
+                display_name: ChannelKind::Feishu.display_name().into(),
+                supported: false,
+                enabled: feishu_enabled,
+                configured: feishu_configured,
+                online: false,
+                note: "入口架构已预留，待后续版本接入飞书事件长连接".into(),
+            },
+            ChannelInfo {
+                kind: ChannelKind::DingTalk,
+                display_name: ChannelKind::DingTalk.display_name().into(),
+                supported: false,
+                enabled: ding_enabled,
+                configured: ding_configured,
+                online: false,
+                note: "入口架构已预留，待后续版本接入钉钉 Stream 模式".into(),
+            },
+        ]
+    }
+
+    fn pick_channel(&self, session_key: &str) -> Option<Arc<dyn ChannelAdapter>> {
+        let channels = self.channels.lock().unwrap();
+        let expected_kind =
+            infer_channel_kind_from_session_key(session_key).unwrap_or(ChannelKind::WeCom);
+
+        if let Some((route, _)) = self.session_route.lock().unwrap().get(session_key) {
+            if let Some(ch) = channels.get(route)
+                && ch.kind() == expected_kind
+            {
+                return Some(ch.clone());
+            }
+            let prefix = format!("{route}:");
+            if let Some((_, ch)) = channels
+                .iter()
+                .find(|(k, ch)| k.starts_with(&prefix) && ch.kind() == expected_kind && ch.is_online())
+            {
+                return Some(ch.clone());
+            }
+            if let Some((_, ch)) = channels
+                .iter()
+                .find(|(k, ch)| k.starts_with(&prefix) && ch.kind() == expected_kind)
+            {
+                return Some(ch.clone());
+            }
+        }
+        channels
+            .values()
+            .find(|ch| ch.kind() == expected_kind && ch.is_online())
+            .or_else(|| channels.values().find(|ch| ch.kind() == expected_kind))
+            .cloned()
+    }
+
+    pub async fn start_stream(&self, session_key: &str, text: &str) -> bool {
+        match self.pick_channel(session_key) {
+            Some(ch) => ch.start_stream(session_key, text).await,
+            None => false,
+        }
+    }
+
+    pub async fn update_stream(&self, session_key: &str, text: &str) -> bool {
+        match self.pick_channel(session_key) {
+            Some(ch) => ch.update_stream(session_key, text).await,
+            None => false,
+        }
+    }
+
+    pub async fn finish_stream_empty(&self, session_key: &str) {
+        if let Some(ch) = self.pick_channel(session_key) {
+            ch.finish_stream_empty(session_key).await;
+        }
+    }
+
+    pub async fn send_reply(
+        &self,
+        session_key: &str,
+        chat_type: ChatType,
+        chat_id: &str,
+        text: &str,
+    ) -> bool {
+        match self.pick_channel(session_key) {
+            Some(ch) => ch.send_reply(session_key, chat_type, chat_id, text).await,
+            None => false,
+        }
+    }
+
+    pub fn send_proactive(&self, session_key: &str, chat_id: &str, text: &str) -> bool {
+        match self.pick_channel(session_key) {
+            Some(ch) => ch.send_proactive(chat_id, text),
+            None => false,
+        }
+    }
+
+    pub async fn send_proactive_async(&self, session_key: &str, chat_id: &str, text: &str) -> bool {
+        match self.pick_channel(session_key) {
+            Some(ch) => ch.send_proactive_async(chat_id, text).await,
+            None => false,
+        }
+    }
+
+    /// 记录指定会话当前归属的机器人 ID（重启后从数据库恢复上下文路由时调用）。
+    pub fn register_session_bot(&self, session_key: &str, bot_id: &str) {
+        let sk = session_key.trim();
+        let bid = bot_id.trim();
+        if !sk.is_empty() && !bid.is_empty() {
+            let guard = self.session_route.lock().unwrap();
+            let prefix = format!("{bid}:");
+            if guard
+                .get(sk)
+                .is_some_and(|(existing, _)| existing.starts_with(&prefix))
+            {
+                return;
+            }
+            drop(guard);
+            record_session_bot(&self.session_route, sk.to_string(), bid.to_string());
+        }
+    }
+
+    pub fn register_session_channel(&self, session_key: &str, bot_id: &str, channel_id: &str) {
+        let sk = session_key.trim();
+        let bid = bot_id.trim();
+        let cid = channel_id.trim();
+        if !sk.is_empty() && !bid.is_empty() && !cid.is_empty() {
+            record_session_bot(
+                &self.session_route,
+                sk.to_string(),
+                channel_runtime_key(bid, cid),
+            );
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn session_bot_id(&self, session_key: &str) -> Option<String> {
+        self.session_route
+            .lock()
+            .unwrap()
+            .get(session_key.trim())
+            .map(|(route, _)| route.split(':').next().unwrap_or(route).to_string())
+    }
+
+    #[doc(hidden)]
+    pub fn register_wecom_channel(
+        &self,
+        bot_id: &str,
+        session_key: Option<&str>,
+        ch: Arc<wecom::WeComChannel>,
+    ) {
+        self.channels
+            .lock()
+            .unwrap()
+            .insert(bot_id.to_string(), ch as Arc<dyn ChannelAdapter>);
+        if let Some(sk) = session_key {
+            record_session_bot(&self.session_route, sk.to_string(), bot_id.to_string());
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn register_channel_adapter(
+        &self,
+        runtime_key: &str,
+        session_key: Option<&str>,
+        ch: Arc<dyn ChannelAdapter>,
+    ) {
+        self.channels
+            .lock()
+            .unwrap()
+            .insert(runtime_key.to_string(), ch);
+        if let Some(sk) = session_key {
+            record_session_bot(&self.session_route, sk.to_string(), runtime_key.to_string());
+        }
+    }
+
+    pub fn exact_adapter(
+        &self,
+        bot: &str,
+        channel: &str,
+        kind: ChannelKind,
+    ) -> Option<Arc<dyn ChannelAdapter>> {
+        self.channels
+            .lock()
+            .unwrap()
+            .get(&channel_runtime_key(bot, channel))
+            .filter(|ch| ch.kind() == kind && ch.is_online())
+            .cloned()
+    }
+
+    pub fn exact_wecom(&self, bot: &str, channel: &str) -> Result<Arc<dyn ChannelAdapter>> {
+        self.channels.lock().unwrap().get(&channel_runtime_key(bot, channel))
+            .filter(|ch| ch.kind() == ChannelKind::WeCom && ch.is_online())
+            .cloned().ok_or_else(|| anyhow::anyhow!("当前机器人企微未连接"))
+    }
+
+    pub async fn send_proactive_checked(&self, session_key: &str, chat_id: &str, text: &str) -> Result<()> {
+        let ch = self.pick_channel(session_key).ok_or_else(|| {
+            if infer_channel_kind_from_session_key(session_key) == Some(ChannelKind::Telegram) {
+                anyhow::anyhow!("当前没有在线的 Telegram 机器人连接")
+            } else {
+                anyhow::anyhow!("当前没有在线的企微机器人连接")
+            }
+        })?;
+        ch.send_proactive_checked(chat_id, text).await
+    }
+
+    pub async fn send_image(
+        &self,
+        session_key: &str,
+        chat_type: ChatType,
+        chat_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<String> {
+        let ch = self.pick_channel(session_key).ok_or_else(|| {
+            if infer_channel_kind_from_session_key(session_key) == Some(ChannelKind::Telegram) {
+                anyhow::anyhow!("当前没有在线的 Telegram 机器人连接")
+            } else {
+                anyhow::anyhow!("当前没有在线的企微机器人连接")
+            }
+        })?;
+        ch.send_image(session_key, chat_type, chat_id, filename, bytes)
+            .await
+    }
+}
+
+fn record_session_bot(
+    map: &Mutex<HashMap<String, (String, Instant)>>,
+    session_key: String,
+    bot_id: String,
+) {
+    let now = Instant::now();
+    let mut guard = map.lock().unwrap();
+    if guard.len() >= MAX_SESSION_BOT_ENTRIES {
+        guard.retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= SESSION_BOT_TTL);
+        if guard.len() >= MAX_SESSION_BOT_ENTRIES
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+    }
+    guard.insert(session_key, (bot_id, now));
+}
+
+#[cfg(test)]
+mod multi_channel_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StubAdapter {
+        kind: ChannelKind,
+        online: bool,
+        sent_replies: Arc<AtomicUsize>,
+        sent_images: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ChannelAdapter for StubAdapter {
+        fn kind(&self) -> ChannelKind {
+            self.kind
+        }
+        fn is_online(&self) -> bool {
+            self.online
+        }
+        async fn start_bot(&self, _bot: BotProfile, _on_inbound: InboundCallback) -> Result<()> {
+            Ok(())
+        }
+        async fn stop(&self) {}
+        async fn send_reply(
+            &self,
+            _session_key: &str,
+            _chat_type: ChatType,
+            _chat_id: &str,
+            _text: &str,
+        ) -> bool {
+            self.sent_replies.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        async fn send_image(
+            &self,
+            _session_key: &str,
+            _chat_type: ChatType,
+            _chat_id: &str,
+            _filename: &str,
+            _bytes: &[u8],
+        ) -> Result<String> {
+            self.sent_images.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("{}_img", self.kind.as_str()))
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_manager_routes_wecom_and_telegram_without_cross_talk() {
+        let mgr = ChannelManager::new();
+        let wecom_replies = Arc::new(AtomicUsize::new(0));
+        let wecom_images = Arc::new(AtomicUsize::new(0));
+        let tg_replies = Arc::new(AtomicUsize::new(0));
+        let tg_images = Arc::new(AtomicUsize::new(0));
+
+        mgr.register_channel_adapter(
+            "bot-main:ch_primary",
+            None,
+            Arc::new(StubAdapter {
+                kind: ChannelKind::WeCom,
+                online: true,
+                sent_replies: wecom_replies.clone(),
+                sent_images: wecom_images.clone(),
+            }),
+        );
+        mgr.register_channel_adapter(
+            "bot-main:ch_tg_1",
+            None,
+            Arc::new(StubAdapter {
+                kind: ChannelKind::Telegram,
+                online: true,
+                sent_replies: tg_replies.clone(),
+                sent_images: tg_images.clone(),
+            }),
+        );
+
+        // 重启后仅恢复 bot 级归属时，仍必须按 session_key 平台前缀精准路由到对应渠道
+        mgr.register_session_bot("dm:tg_123456", "bot-main");
+        mgr.register_session_bot("dm:wo7Vv_abc", "bot-main");
+
+        assert!(
+            mgr.send_reply("dm:tg_123456", ChatType::Dm, "tg_123456", "hi tg")
+                .await
+        );
+        let tg_mid = mgr
+            .send_image("dm:tg_123456", ChatType::Dm, "tg_123456", "a.png", b"png")
+            .await
+            .unwrap();
+        assert_eq!(tg_mid, "telegram_img");
+
+        assert!(
+            mgr.send_reply("dm:wo7Vv_abc", ChatType::Dm, "wo7Vv_abc", "hi wecom")
+                .await
+        );
+        let wc_mid = mgr
+            .send_image("dm:wo7Vv_abc", ChatType::Dm, "wo7Vv_abc", "b.png", b"png")
+            .await
+            .unwrap();
+        assert_eq!(wc_mid, "wecom_img");
+
+        assert_eq!(tg_replies.load(Ordering::SeqCst), 1);
+        assert_eq!(tg_images.load(Ordering::SeqCst), 1);
+        assert_eq!(wecom_replies.load(Ordering::SeqCst), 1);
+        assert_eq!(wecom_images.load(Ordering::SeqCst), 1);
+    }
+}

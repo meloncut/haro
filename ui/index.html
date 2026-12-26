@@ -1,0 +1,1701 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Haro · 哈罗中枢</title>
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="epics.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="logo.png" alt="Haro" class="brand-logo" />
+        <div class="brand-info">
+          <div class="brand-head">
+            <span class="brand-title">哈罗中枢</span>
+            <span class="brand-badge">Haro</span>
+          </div>
+          <div class="brand-status-row">
+            <span class="brand-dot" id="brand-status-dot"></span>
+            <span class="brand-sub" id="brand-status-text">正在连接中枢...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-section">
+        <div class="sidebar-group-label">日常</div>
+        <nav class="nav-list" aria-label="日常">
+          <button class="nav-item active" type="button" data-tab="messages">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="messages"></span>
+              <span>聊天</span>
+            </span>
+          </button>
+          <button class="nav-item" type="button" data-tab="tasks">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="tasks"></span>
+              <span>任务</span>
+            </span>
+            <span id="nav-approvals-badge" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" type="button" data-tab="memory">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="sparkles"></span>
+              <span>记忆</span>
+            </span>
+            <span id="nav-skills-badge" class="nav-badge hidden">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-ops-group" aria-label="系统">
+        <div class="sidebar-group-label">系统</div>
+        <nav class="nav-list nav-list--secondary" aria-label="系统">
+          <button class="nav-item nav-item--secondary" type="button" data-tab="bots">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="bots"></span>
+              <span>机器人</span>
+            </span>
+          </button>
+          <button class="nav-item nav-item--secondary" type="button" data-tab="simulator">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="simulator"></span>
+              <span>联调</span>
+            </span>
+          </button>
+        </nav>
+
+        <details id="sidebar-engines-collapse" class="sidebar-engines-collapse">
+          <summary class="sidebar-engines-summary" title="查看执行环境与底座状态">
+            <span class="nav-item-label">
+              <span class="nav-icon" data-icon="cpu"></span>
+              <span>环境</span>
+            </span>
+            <span class="sidebar-engines-right">
+              <span id="sidebar-engines-count" class="sidebar-engines-count">-</span>
+              <span class="sidebar-engines-chevron" data-icon="chevronDown"></span>
+            </span>
+          </summary>
+          <div class="sidebar-engines-body">
+            <div id="sidebar-harness-list" class="mini-harness-list"></div>
+            <button id="btn-probe-harnesses" type="button" class="sidebar-probe-btn">
+              <span class="btn-icon" data-icon="refresh"></span>
+              <span>重新探测</span>
+            </button>
+          </div>
+        </details>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-footer-row">
+          <div id="theme-toggle-group" class="theme-switch" role="group" aria-label="界面主题切换">
+            <button id="btn-theme-light" type="button" class="theme-btn active" data-theme-choice="light" title="浅色模式">
+              <span class="btn-icon" data-icon="sun"></span>
+              <span>浅色</span>
+            </button>
+            <button id="btn-theme-dark" type="button" class="theme-btn" data-theme-choice="dark" title="深色模式">
+              <span class="btn-icon" data-icon="moon"></span>
+              <span>深色</span>
+            </button>
+          </div>
+          <button id="btn-kill-switch" type="button" class="kill-chip" title="点击切换全局急停开关">
+            <span class="kill-chip-dot"></span>
+            <span id="kill-switch-label">运行正常</span>
+          </button>
+        </div>
+        <div class="mini-note" id="mini-summary">正在加载状态...</div>
+      </div>
+    </aside>
+
+    <main id="main-content" class="content content--messages">
+      <header id="main-topbar" class="topbar">
+        <div>
+          <h1 id="page-title">聊天</h1>
+          <p id="page-desc">按机器人管理私聊与群聊窗口，随时弹出日历回看历史对话与跨天搜索。</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh" type="button" class="btn btn-subtle btn-with-icon" title="刷新最新状态">
+            <span class="btn-icon" data-icon="refresh"></span>
+            <span>刷新</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Tab 1: 机器人 -->
+      <section class="tab-panel" id="tab-bots">
+        <!-- 视图 1：机器人卡片概览（默认收起详情） -->
+        <div id="bots-overview-view" class="bots-view">
+          <div class="bots-overview-header">
+            <div>
+              <h2>我的机器人</h2>
+              <p class="hint">点击任意机器人卡片，进入其模型选择、分流规则、渠道凭证与工作空间设置。</p>
+            </div>
+            <div class="bots-overview-actions">
+              <button id="btn-open-maintenance" type="button" class="btn btn-subtle">全局与空间维护</button>
+              <button id="btn-new-bot" type="button" class="btn btn-primary">+ 新建机器人</button>
+            </div>
+          </div>
+          <div id="bot-cards-grid" class="bot-overview-grid"></div>
+        </div>
+
+        <!-- 视图 2：单个机器人极简居中详情配置 -->
+        <div id="bots-detail-view" class="bots-view bots-view--narrow hidden">
+          <header class="bot-minimal-header">
+            <div class="bot-minimal-header-left">
+              <button id="btn-back-to-bots" type="button" class="cfg-icon-btn" title="返回机器人列表" aria-label="返回机器人列表">
+                <span class="btn-icon" data-icon="arrowLeft"></span>
+              </button>
+              <h2 id="bot-detail-title" class="bot-minimal-title">机器人配置</h2>
+              <span id="bot-detail-dirty-pill" class="bot-dirty-indicator hidden">未保存</span>
+            </div>
+            <div class="bot-minimal-header-actions">
+              <button id="btn-bot-more-menu" type="button" class="cfg-icon-btn" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
+                <span class="btn-icon" data-icon="more"></span>
+              </button>
+              <button id="btn-save-bot" type="button" class="btn btn-primary bot-save-btn">保存</button>
+            </div>
+          </header>
+
+          <div class="bot-minimal-tabs-row">
+            <div id="bot-detail-subtabs" class="bot-minimal-subtabs" role="tablist" aria-label="机器人配置分类">
+              <button type="button" class="bot-subtab-btn active" data-bot-subtab="routing" role="tab" aria-selected="true">模型与分流</button>
+              <button type="button" class="bot-subtab-btn" data-bot-subtab="channels" role="tab" aria-selected="false">接入渠道</button>
+              <button type="button" class="bot-subtab-btn" data-bot-subtab="permissions" role="tab" aria-selected="false">权限组</button>
+              <button type="button" class="bot-subtab-btn" data-bot-subtab="workspace" role="tab" aria-selected="false">工作空间</button>
+            </div>
+            <button id="btn-refresh-harness-models" type="button" class="cfg-ghost-action" title="重新探测各工具的最新可用模型">
+              <span class="btn-icon" data-icon="refresh"></span>
+              <span>刷新模型</span>
+            </button>
+            <span id="bot-subtab-right-note" class="bot-subtab-right-note hidden"></span>
+          </div>
+
+          <div id="bot-detail-panels" class="bot-detail-panels">
+            <!-- 子页签 1：模型与分流 -->
+            <div id="bot-subpanel-routing" class="bot-subpanel bot-subpanel--routing">
+              <!-- 对话（原前台总管） -->
+              <section class="cfg-role-section">
+                <div class="cfg-role-heading">
+                  <h3 class="cfg-role-title">对话</h3>
+                  <span class="cfg-role-dot" aria-hidden="true">·</span>
+                  <span class="cfg-role-desc">平时负责回复消息和安排工作</span>
+                </div>
+                <div class="cfg-selector-row">
+                  <button id="btn-orch-harness" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="cfg-select-label">工具</span>
+                    <span class="cfg-select-right">
+                      <span id="orch-harness-value" class="cfg-select-value">-</span>
+                      <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                    </span>
+                  </button>
+                  <div class="cfg-model-col">
+                    <button id="btn-orch-model" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                      <span class="cfg-select-label">模型</span>
+                      <span class="cfg-select-right">
+                        <span id="orch-model-value" class="cfg-select-value">-</span>
+                        <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                      </span>
+                    </button>
+                    <div id="orch-model-custom-wrap" class="cfg-custom-model-wrap hidden">
+                      <input id="orch-model-custom-input" type="text" maxlength="128" placeholder="输入模型名称，如 gpt-5.4" />
+                      <span id="orch-model-custom-error" class="field-error hidden">请填写模型名称</span>
+                    </div>
+                  </div>
+                  <button id="btn-orch-effort" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="cfg-select-label">思考深度</span>
+                    <span class="cfg-select-right">
+                      <span id="orch-effort-value" class="cfg-select-value">自动</span>
+                      <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- 任务（原默认执行底座） -->
+              <section class="cfg-role-section">
+                <div class="cfg-role-heading">
+                  <h3 class="cfg-role-title">任务</h3>
+                  <span class="cfg-role-dot" aria-hidden="true">·</span>
+                  <span class="cfg-role-desc">没命中特殊规则时，默认交给它处理具体事情</span>
+                </div>
+                <div class="cfg-selector-row">
+                  <button id="btn-worker-harness" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="cfg-select-label">工具</span>
+                    <span class="cfg-select-right">
+                      <span id="worker-harness-value" class="cfg-select-value">-</span>
+                      <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                    </span>
+                  </button>
+                  <div class="cfg-model-col">
+                    <button id="btn-worker-model" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                      <span class="cfg-select-label">模型</span>
+                      <span class="cfg-select-right">
+                        <span id="worker-model-value" class="cfg-select-value">-</span>
+                        <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                      </span>
+                    </button>
+                    <div id="worker-model-custom-wrap" class="cfg-custom-model-wrap hidden">
+                      <input id="worker-model-custom-input" type="text" maxlength="128" placeholder="输入模型名称，如 gpt-5.4" />
+                      <span id="worker-model-custom-error" class="field-error hidden">请填写模型名称</span>
+                    </div>
+                  </div>
+                  <button id="btn-worker-effort" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+                    <span class="cfg-select-label">思考深度</span>
+                    <span class="cfg-select-right">
+                      <span id="worker-effort-value" class="cfg-select-value">自动</span>
+                      <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- 分流规则 -->
+              <section class="cfg-rules-section">
+                <div class="cfg-rules-head">
+                  <h3 class="cfg-role-title">分流规则</h3>
+                  <button id="btn-add-rule" type="button" class="cfg-ghost-action">
+                    <span class="btn-icon" data-icon="plus"></span>
+                    <span>新增规则</span>
+                  </button>
+                </div>
+                <div id="routing-rules-list" class="cfg-rules-list"></div>
+              </section>
+            </div>
+
+            <!-- 子页签 2：接入渠道（强渠道一体化面板） -->
+            <div id="bot-subpanel-channels" class="bot-subpanel hidden">
+              <!-- 顶部渠道选择条 -->
+              <div id="bot-channel-strip" class="ch-strip" role="tablist" aria-label="已接入渠道"></div>
+
+              <!-- 零外部渠道纯本地空态引导（允许不接任何外部渠道直接本地对话） -->
+              <div id="bot-channels-empty-state" class="ch-empty-card hidden">
+                <div class="ch-empty-icon" data-icon="messages"></div>
+                <h3 class="ch-empty-title">当前为纯本地机器人（暂未接入外部渠道）</h3>
+                <p class="ch-empty-desc">无需填写企业微信或 Telegram 凭证，保存后即可直接在左侧「聊天」与它对话和派发后台任务；需要外部群聊或手机收发时，随时可点击下方按钮挂载企业微信或 Telegram 渠道。</p>
+                <div class="ch-empty-actions">
+                  <button id="btn-empty-add-channel" type="button" class="btn btn-primary">
+                    <span class="btn-icon" data-icon="plus"></span>
+                    <span>新增渠道</span>
+                  </button>
+                  <button id="btn-empty-goto-chat" type="button" class="btn btn-subtle">
+                    <span>去「聊天」直接对话 →</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 当前选中渠道一体化大面板 -->
+              <div id="bot-channel-panel" class="ch-panel">
+                <!-- 1. 连接与凭证顶栏 -->
+                <div class="ch-panel-head">
+                  <div class="ch-panel-head-left">
+                    <div id="ch-panel-icon" class="ch-panel-icon"></div>
+                    <div class="ch-panel-head-meta">
+                      <div class="ch-panel-title-row">
+                        <span id="ch-panel-name" class="ch-panel-name">-</span>
+                        <span id="ch-panel-status-badge" class="ch-status-badge">-</span>
+                        <span id="ch-panel-username-pill" class="ch-username-pill hidden"></span>
+                      </div>
+                      <div id="ch-panel-cred-summary" class="ch-panel-cred-summary">-</div>
+                    </div>
+                  </div>
+                  <div class="ch-panel-head-actions">
+                    <button id="btn-edit-channel-cred" type="button" class="ch-cred-btn">
+                      <span class="btn-icon" data-icon="key"></span>
+                      <span id="btn-edit-channel-cred-label">编辑凭证</span>
+                    </button>
+                    <label class="ch-enable-toggle">
+                      <span class="ch-enable-label">启用连接</span>
+                      <span class="haro-switch">
+                        <input id="ch-panel-enabled" type="checkbox" />
+                        <span class="haro-switch-track"></span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- 1b. Telegram 渠道行内连接配置区（仅选中 Telegram 渠道时展示） -->
+                <div id="ch-telegram-config-bar" class="ch-tg-config-bar hidden">
+                  <div class="ch-tg-field-row">
+                    <label class="ch-tg-field-label" for="ch-tg-token-input">Bot Token</label>
+                    <div class="ch-tg-input-group">
+                      <div class="ch-tg-secret-wrap">
+                        <input
+                          id="ch-tg-token-input"
+                          type="password"
+                          autocomplete="off"
+                          spellcheck="false"
+                          class="ch-tg-input cfg-mono-input"
+                          placeholder="粘贴 BotFather 颁发的 Bot Token，如 123456:ABC-DEF..."
+                        />
+                        <button
+                          id="btn-ch-tg-toggle-token"
+                          type="button"
+                          class="ch-tg-eye-btn"
+                          title="显示或隐藏 Token"
+                          aria-label="显示或隐藏 Bot Token"
+                          aria-pressed="false"
+                        >
+                          <span class="btn-icon" data-icon="eye"></span>
+                        </button>
+                      </div>
+                      <button id="btn-ch-tg-verify" type="button" class="ch-tg-verify-btn">测试连接</button>
+                    </div>
+                  </div>
+                  <div class="ch-tg-field-row">
+                    <label class="ch-tg-field-label" for="ch-tg-proxy-input">代理地址（选填）</label>
+                    <div class="ch-tg-input-group">
+                      <input
+                        id="ch-tg-proxy-input"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        class="ch-tg-input cfg-mono-input"
+                        placeholder="留空自动沿用系统/环境代理，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                      />
+                    </div>
+                  </div>
+                  <div id="ch-tg-verify-feedback" class="ch-tg-feedback hidden" role="status" aria-live="polite"></div>
+                </div>
+
+                <!-- 2. 新窗口默认权限组条 -->
+                <div class="ch-default-bar">
+                  <div class="ch-default-meta">
+                    <span class="ch-default-label">新窗口默认权限组</span>
+                    <span class="ch-default-sub">· 未单独指定的新私聊或新群聊，自动按此组生效</span>
+                  </div>
+                  <div class="ch-default-actions">
+                    <button id="btn-ch-default-perm" type="button" class="ch-select-btn" aria-haspopup="listbox" aria-expanded="false">
+                      <span id="ch-default-perm-label">默认访客</span>
+                      <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+                    </button>
+                    <button id="btn-jump-to-permissions" type="button" class="ch-jump-btn" title="前往本机器人「权限组」分页">
+                      <span>去权限组</span>
+                      <span aria-hidden="true">↗</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 3. 该渠道下的聊天窗口（人或群）列表 -->
+                <div class="ch-windows-section">
+                  <div class="ch-windows-toolbar">
+                    <div class="ch-windows-heading">
+                      <span class="ch-windows-title">聊天窗口</span>
+                      <span id="ch-windows-stats" class="ch-windows-stats">共 0 个</span>
+                    </div>
+                    <div class="ch-windows-controls">
+                      <div id="ch-windows-filter" class="ch-filter-group" role="tablist" aria-label="窗口类型筛选">
+                        <button type="button" class="ch-filter-btn active" data-win-filter="all" role="tab" aria-selected="true">全部 <span id="ch-filter-all-count">0</span></button>
+                        <button type="button" class="ch-filter-btn" data-win-filter="dm" role="tab" aria-selected="false">私聊 <span id="ch-filter-dm-count">0</span></button>
+                        <button type="button" class="ch-filter-btn" data-win-filter="group" role="tab" aria-selected="false">群聊 <span id="ch-filter-group-count">0</span></button>
+                      </div>
+                      <div class="ch-search-box">
+                        <span class="ch-search-icon" data-icon="search"></span>
+                        <input id="ch-windows-search" type="search" placeholder="搜索人或群..." aria-label="搜索聊天窗口" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="ch-windows-header-row" aria-hidden="true">
+                    <span>人或群窗口</span>
+                    <span>回复方式</span>
+                    <span>权限组</span>
+                  </div>
+                  <div id="bot-channel-windows-list" class="ch-windows-list"></div>
+
+                  <!-- 4. 底栏折叠预配置入口 -->
+                  <details id="bot-preconfig-details" class="ch-preconfig-details">
+                    <summary class="ch-preconfig-summary">
+                      <span>对方还没发过消息？提前预配置账号或群 ID</span>
+                    </summary>
+                    <div class="ch-preconfig-body">
+                      <div class="ch-preconfig-row">
+                        <select id="ch-preconfig-type" class="ch-preconfig-select" aria-label="窗口类型">
+                          <option value="dm">私聊账号 ID</option>
+                          <option value="group">群聊 ID</option>
+                        </select>
+                        <input id="ch-preconfig-id" type="text" class="ch-preconfig-input" placeholder="输入成员 ID（如 wo...）或群 ID（如 wr...）" />
+                        <select id="ch-preconfig-reply" class="ch-preconfig-select" aria-label="回复方式">
+                          <option value="">跟随默认回复</option>
+                          <option value="auto">自动回复</option>
+                          <option value="mention_only">仅 @ 回复</option>
+                          <option value="silent">静默观察</option>
+                        </select>
+                        <select id="ch-preconfig-perm" class="ch-preconfig-select" aria-label="权限组"></select>
+                        <button id="btn-add-preconfig-window" type="button" class="btn btn-primary btn-sm">添加到列表</button>
+                      </div>
+                      <p class="ch-preconfig-hint">说明：群聊窗口不可绑定「超级管理员」类最高权限；添加后记得点右上角「保存」生效。</p>
+                    </div>
+                  </details>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子页签 3：权限组（跟着当前机器人走 + 极简可自定义规则） -->
+            <div id="bot-subpanel-permissions" class="bot-subpanel hidden">
+              <div class="perm-page-head">
+                <div>
+                  <h3 class="perm-page-title">本机器人权限组</h3>
+                  <p class="perm-page-sub">初始自带常见示例组，里面的权限底线与大白话自定义规则都可以自由调整或新增；保存后在当前机器人的所有渠道生效。</p>
+                </div>
+                <button id="btn-add-perm-group" type="button" class="perm-new-btn">
+                  <span class="btn-icon" data-icon="plus"></span>
+                  <span>新建权限组</span>
+                </button>
+              </div>
+
+              <div id="bot-perm-groups-list" class="perm-groups-list"></div>
+
+              <div class="perm-info-cards">
+                <div class="perm-info-card">
+                  <span class="perm-info-icon" data-icon="info"></span>
+                  <div>
+                    <strong>按机器人独立维护：</strong>
+                    <span id="perm-info-scope-text">这里的权限组只归当前机器人持有，在「接入渠道」给每个人或群选组时直接下拉使用，不会影响其他机器人。</span>
+                  </div>
+                </div>
+                <div class="perm-info-card">
+                  <span class="perm-info-icon" data-icon="shield"></span>
+                  <div>
+                    <strong>极简护栏 + 自定义规则：</strong>
+                    <span>「允许派后台任务」关闭时后端 403 硬拦所有派单；「仅限只读」开启时强制走物理只读沙盒；你写的大白话自定义规则会自动注入总管与后台子会话严格遵守。</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子页签 4：工作空间 -->
+            <div id="bot-subpanel-workspace" class="bot-subpanel hidden">
+              <div class="cfg-settings-list">
+                <div class="cfg-setting-row cfg-setting-row--top">
+                  <div class="cfg-setting-meta">
+                    <label class="cfg-setting-label" for="bot-workspace-root">工作空间总目录</label>
+                    <span class="cfg-setting-sub">统一管理会话、任务、代码仓库与技能目录</span>
+                  </div>
+                  <div class="cfg-dir-col">
+                    <input id="bot-workspace-root" type="text" class="cfg-fixed-input cfg-mono-input" placeholder="例如 ~/haro" />
+                    <button
+                      id="btn-pick-workspace-root"
+                      type="button"
+                      class="btn btn-subtle btn-with-icon dir-picker-btn"
+                      data-pick-target="workspace_root"
+                      data-pick-input="bot-workspace-root"
+                      title="调起系统文件夹选择器"
+                    >
+                      <span class="btn-icon" data-icon="folder"></span>
+                      <span>选择文件夹</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <details id="bot-workspace-details" class="workspace-collapse workspace-collapse--minimal">
+                <summary class="workspace-collapse-summary">
+                  <span>查看自动派生的 6 个子目录</span>
+                  <span id="bot-workspace-collapse-tag" class="workspace-source-tag">已自动派生</span>
+                </summary>
+                <div id="bot-workspace-preview" class="workspace-preview-box" aria-live="polite">
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">总管会话</span>
+                    <code id="bot-preview-orch" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-orch-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">分身人设</span>
+                    <code id="bot-preview-personas" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-personas-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">后台任务</span>
+                    <code id="bot-preview-tasks" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-tasks-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">代码仓库</span>
+                    <code id="bot-preview-repos" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-repos-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">技能目录</span>
+                    <code id="bot-preview-skills" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-skills-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                  <div class="workspace-preview-row">
+                    <span class="workspace-preview-label">凭据缓存</span>
+                    <code id="bot-preview-runtime" class="workspace-preview-path">-</code>
+                    <span id="bot-preview-runtime-tag" class="workspace-source-tag">自动派生</span>
+                  </div>
+                </div>
+              </details>
+
+              <div id="bot-legacy-paths-notice" class="legacy-paths-notice hidden">
+                <span id="bot-legacy-paths-text" class="hint">当前保留历史兼容自定义目录，更改总目录或点击右侧按钮可一键统一。</span>
+                <button id="btn-reset-legacy-paths" type="button" class="btn btn-ghost btn-xs">统一按总目录派生</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 视图 3：全局与空间维护独立页 -->
+        <div id="bots-maintenance-view" class="bots-view bots-view--narrow hidden">
+          <header class="bot-minimal-header">
+            <div class="bot-minimal-header-left">
+              <button id="btn-back-from-maintenance" type="button" class="cfg-icon-btn" title="返回机器人列表" aria-label="返回机器人列表">
+                <span class="btn-icon" data-icon="arrowLeft"></span>
+              </button>
+              <h2 class="bot-minimal-title">全局与空间维护</h2>
+            </div>
+          </header>
+
+          <div class="bot-detail-panels">
+            <!-- 身份称呼与可选企微通讯录真名补全 -->
+            <div class="step-card pref-card">
+              <div class="section-head">
+                <div>
+                  <h2>身份称呼与企微通讯录补全（可选）</h2>
+                  <p class="hint">默认展示「桌面手动备注 &gt; 真实姓名/群名 &gt; 主人称呼 &gt; 友好尾号」。仅当需要自动拉取企业通讯录真名时才选填下方自建应用凭证，不填不影响使用。</p>
+                </div>
+              </div>
+              <div class="form-grid two-col section-gap-top">
+                <label class="field">
+                  <span>主人默认称呼</span>
+                  <input id="pref-owner-display-name" type="text" maxlength="32" placeholder="默认：主人" />
+                </label>
+                <label class="field">
+                  <span>企微企业 ID（CorpID · 选填）</span>
+                  <input id="pref-wecom-corp-id" type="text" placeholder="选填：企业微信 CorpID" />
+                </label>
+                <label class="field span-2">
+                  <span>
+                    <span>自建应用密钥（CorpSecret · 选填）</span>
+                    <em id="pref-wecom-corp-secret-badge" class="badge-inline"></em>
+                  </span>
+                  <input id="pref-wecom-corp-secret" type="password" placeholder="留空表示保持本地已保存密钥不变（纯本地安全存储）" />
+                </label>
+              </div>
+              <div class="save-bar section-gap-top">
+                <button id="btn-clear-corp-secret" type="button" class="btn btn-sm hidden">清空应用密钥</button>
+                <button id="btn-sync-contacts" type="button" class="btn btn-sm">同步企微真名</button>
+                <button id="btn-save-preferences" type="button" class="btn btn-primary btn-sm">保存称呼与凭证</button>
+              </div>
+            </div>
+
+            <!-- 任务空间清理与自动归档 -->
+            <div id="maintenance-settings-card" class="step-card pref-card">
+              <div class="section-head">
+                <div>
+                  <h2>空间清理与自动瘦身</h2>
+                  <p class="hint">自动清理已结束任务的临时构建缓存，并滚动保留最近几份旧备份；进行中的任务、未提交代码及所有文档和图片都会永久保留。</p>
+                </div>
+                <div class="maint-head-actions">
+                  <button id="btn-maintenance-refresh" type="button" class="btn btn-sm">刷新统计</button>
+                  <button id="btn-maintenance-prune-now" type="button" class="btn btn-primary btn-sm">立即安全瘦身</button>
+                </div>
+              </div>
+
+              <div class="maint-stats-grid section-gap-top">
+                <div class="maint-stat-box">
+                  <span class="maint-stat-label">任务目录占用</span>
+                  <strong id="maint-stat-tasks-size" class="maint-stat-value">-</strong>
+                </div>
+                <div class="maint-stat-box">
+                  <span class="maint-stat-label">备份目录占用</span>
+                  <strong id="maint-stat-backups-size" class="maint-stat-value">-</strong>
+                </div>
+                <div class="maint-stat-box">
+                  <span class="maint-stat-label">预计可安全释放</span>
+                  <strong id="maint-stat-reclaimable" class="maint-stat-value">-</strong>
+                </div>
+                <div class="maint-stat-box">
+                  <span class="maint-stat-label">累计已释放空间</span>
+                  <strong id="maint-stat-freed" class="maint-stat-value">-</strong>
+                </div>
+              </div>
+              <div id="maint-stat-last-run" class="hint section-gap-top">最近清理：尚未执行</div>
+
+              <div class="form-grid two-col section-gap-top">
+                <label class="maint-check-field">
+                  <input id="maint-auto-prune-enabled" type="checkbox" checked />
+                  <span>启用后台自动安全瘦身（定时清理已结束任务的临时缓存）</span>
+                </label>
+                <label class="maint-check-field">
+                  <input id="maint-prune-worktrees" type="checkbox" checked />
+                  <span>同时清理已合并代码的多余工作目录</span>
+                </label>
+                <label class="field">
+                  <span>任务结束后保留缓冲时间（小时）</span>
+                  <input id="maint-grace-hours" type="number" min="0" max="720" value="24" />
+                </label>
+                <label class="field">
+                  <span>旧备份滚动保留份数（至少 1 份）</span>
+                  <input id="maint-backup-keep-count" type="number" min="1" max="50" value="2" />
+                </label>
+                <label class="maint-check-field">
+                  <input id="maint-auto-archive-enabled" type="checkbox" />
+                  <span>已完结任务满 N 天自动归档（同时自动归档对应对话记录）</span>
+                </label>
+                <label class="field">
+                  <span>自动归档天数阈值（天）</span>
+                  <input id="maint-auto-archive-days" type="number" min="1" max="3650" value="7" />
+                </label>
+              </div>
+              <div class="save-bar section-gap-top">
+                <button id="btn-save-maintenance-settings" type="button" class="btn btn-primary btn-sm">保存清理设置</button>
+              </div>
+
+              <details id="maint-logs-collapse" class="maint-logs-collapse">
+                <summary class="maint-logs-summary">
+                  <span>最近清理与归档记录</span>
+                  <span class="hint">最近 10 条操作明细</span>
+                </summary>
+                <div id="maintenance-logs-list" class="stack-list maint-logs-list"></div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 任务 -->
+      <section class="tab-panel" id="tab-tasks">
+        <header class="epic-unified-header">
+          <div class="epic-header-top">
+            <div class="epic-title-cluster">
+              <h1>任务</h1>
+              <div id="epic-overview" class="epic-overview" aria-label="史诗与任务统计摘要"></div>
+            </div>
+            <div class="epic-header-actions">
+              <div class="epic-view-switch" aria-label="看板视图">
+                <button id="epic-view-button" type="button" aria-pressed="true">
+                  <span class="btn-icon" data-icon="epicView"></span>
+                  <span>按史诗看</span>
+                </button>
+                <button id="status-view-button" type="button" aria-pressed="false">
+                  <span class="btn-icon" data-icon="tasks"></span>
+                  <span>按状态看</span>
+                </button>
+              </div>
+              <button id="epic-retry-button" type="button" class="btn btn-ghost epic-toolbar-icon-btn" title="刷新任务目录" aria-label="刷新任务目录">
+                <span class="btn-icon" data-icon="refresh"></span>
+              </button>
+            </div>
+          </div>
+          <div class="epic-toolbar" id="epic-top-toolbar">
+            <div class="haro-select-wrap hidden" id="epic-theme-select-wrap">
+              <select id="epic-theme-filter" class="haro-select" aria-label="筛选主题"><option value="">全部主题</option></select>
+              <span class="haro-select-chevron" data-icon="chevronDown"></span>
+            </div>
+            <div class="epic-search-wrap">
+              <span class="search-icon-wrap" data-icon="search"></span>
+              <input id="epic-search" type="search" placeholder="搜索史诗、#短号、结果或文档" aria-label="搜索史诗" />
+            </div>
+            <div class="epic-toolbar-right">
+              <button id="new-epic-button" class="btn btn-primary epic-toolbar-btn" type="button">
+                <span class="btn-icon" data-icon="plus"></span>
+                <span>新建史诗</span>
+              </button>
+              <div class="epic-more-wrap">
+                <button id="epic-more-button" class="btn btn-subtle epic-toolbar-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="epic-more-menu" title="更多管理操作">
+                  <span class="btn-icon" data-icon="more"></span>
+                  <span>更多</span>
+                </button>
+                <div id="epic-more-menu" class="epic-more-menu" role="menu" aria-label="看板管理操作" hidden>
+                  <label class="epic-more-item epic-more-toggle" for="epic-show-archived-epics" role="menuitemcheckbox" aria-checked="true">
+                    <span class="btn-icon" data-icon="archive"></span>
+                    <span class="epic-more-item-text">
+                      <strong>显示已归档史诗</strong>
+                      <small>在左侧目录保留已归档条目</small>
+                    </span>
+                    <input id="epic-show-archived-epics" type="checkbox" class="epic-more-check" checked />
+                  </label>
+                  <button id="new-theme-button" class="epic-more-item" type="button" role="menuitem">
+                    <span class="btn-icon" data-icon="folder"></span>
+                    <span class="epic-more-item-text">
+                      <strong>新建主题</strong>
+                      <small>按独立产品或领域分组</small>
+                    </span>
+                  </button>
+                  <button id="epic-maintenance-button" class="epic-more-item" type="button" role="menuitem">
+                    <span class="btn-icon" data-icon="sparkles"></span>
+                    <span class="epic-more-item-text">
+                      <strong>空间瘦身</strong>
+                      <small>安全清理缓存与旧备份</small>
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+        <div id="epic-view">
+          <div id="epic-error" role="alert" class="epic-error" hidden></div>
+          <div id="epic-board-root">
+            <div id="epic-workbench" class="epic-workbench">
+              <aside id="epic-tree-pane" class="epic-pane epic-tree-pane" aria-label="主题与史诗树形目录">
+                <div class="epic-pane-head">
+                  <span class="epic-pane-title">主题与史诗</span>
+                  <span id="epic-tree-meta" class="epic-pane-meta">读取中…</span>
+                </div>
+                <div id="epic-tree-list" class="epic-tree-list">
+                  <p class="epic-empty">正在读取史诗目录…</p>
+                </div>
+              </aside>
+              <section id="epic-timeline-pane" class="epic-pane epic-timeline-pane" aria-label="史诗时间轴">
+                <header id="epic-stage-header" class="epic-stage-header">
+                  <p class="epic-empty">请在左侧选择一条史诗</p>
+                </header>
+                <div id="epic-timeline-controls" class="epic-timeline-controls"></div>
+                <div id="epic-timeline-scroll" class="epic-timeline-scroll">
+                  <div id="epic-timeline-list" class="epic-timeline-list"></div>
+                  <div class="epic-more-row">
+                    <button id="epic-timeline-more" type="button" class="btn btn-sm" hidden>加载更早节点</button>
+                  </div>
+                </div>
+              </section>
+              <aside id="epic-detail-pane" class="epic-pane epic-detail-pane" aria-label="节点即时详情与会话记录">
+                <div id="epic-detail-scroll" class="epic-detail-scroll">
+                  <div id="epic-detail-content" class="epic-detail-content">
+                    <div class="epic-empty-card">
+                      <h3>点击时间轴任意节点</h3>
+                      <p>立即查看任务完整结果、产出文档与完整对话记录。</p>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+        <div id="approvals-section" class="panel-card approvals-banner hidden">
+          <div class="section-head">
+            <div class="section-title-group">
+              <h2>待你拍板的高危审批</h2>
+              <span id="approvals-pending-badge" class="pill pill-warn">0</span>
+            </div>
+            <span class="hint">选择具体单据，核对操作范围后再确认。也可在主人私聊发「待审批」。</span>
+          </div>
+          <div id="approvals-list" class="stack-list"></div>
+        </div>
+
+        <div class="panel-card kanban-panel">
+          <div class="kanban-toolbar">
+            <div class="kanban-search-wrap">
+              <span class="search-icon-wrap" data-icon="search"></span>
+              <input id="task-search-input" type="search" placeholder="搜索标题、#21 或关键词..." />
+            </div>
+            <div class="haro-select-wrap haro-select-wrap--compact hidden" id="status-theme-select-wrap">
+              <select id="status-theme-filter" class="haro-select" aria-label="按主题筛选状态看板"><option value="">全部主题</option></select>
+              <span class="haro-select-chevron" data-icon="chevronDown"></span>
+            </div>
+            <div class="haro-select-wrap haro-select-wrap--compact">
+              <select id="status-epic-filter" class="haro-select" aria-label="按史诗筛选状态看板"><option value="">全部史诗</option></select>
+              <span class="haro-select-chevron" data-icon="chevronDown"></span>
+            </div>
+            <button id="btn-toggle-archived" type="button" class="btn btn-sm">展开已归档 (0)</button>
+            <div class="kanban-rules-wrap">
+              <button id="btn-kanban-rules-toggle" type="button" class="btn btn-sm btn-with-icon" aria-expanded="false">
+                <span class="btn-icon" data-icon="help"></span>
+                <span>流转说明</span>
+              </button>
+              <div id="kanban-rules-popover" class="kanban-rules-popover hidden" role="tooltip">
+                <div class="rules-popover-title">看板流转与安全规则</div>
+                <ul class="rules-popover-list">
+                  <li><strong>审批任务</strong> 请打开对应审批单查看详情，拖动卡片不会批准。</li>
+                  <li><strong>防误改锁定：</strong>「进行中」与「已完成」锁定状态，禁止硬拖回退。</li>
+                  <li><strong>失败重试：</strong>异常或已中止卡片可点「重试」或拖回排队重跑。</li>
+                  <li><strong>桌面归档：</strong>已结束卡片可右拖或点「归档」收纳进已归档栏。</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+          <div id="kanban-board" class="kanban-board"></div>
+        </div>
+
+        <details id="bulletin-collapse" class="panel-card bulletin-collapse">
+          <summary class="bulletin-summary">
+            <div class="section-title-group">
+              <span class="bulletin-title">跨群公共黑板报</span>
+              <span id="bulletins-count-badge" class="pill pill-muted">0</span>
+            </div>
+            <span class="hint">点击展开查看或发布内部动态</span>
+          </summary>
+          <div class="bulletin-body">
+            <div class="inline-row">
+              <input id="inp-bulletin" type="text" placeholder="发一条内部跨群公共动态..." />
+              <button id="btn-create-bulletin" type="button" class="btn btn-primary">发布</button>
+            </div>
+            <div id="bulletins-list" class="stack-list"></div>
+          </div>
+        </details>
+      </section>
+
+      <!-- Tab 3: 聊天（按机器人切会话 + 气泡主窗口 + 按需弹出日历） -->
+      <section class="tab-panel active" id="tab-messages">
+        <div class="chat-workbench">
+          <!-- 中左栏：机器人切换 + 该机器人名下会话列表 -->
+          <aside class="chat-sidebar" aria-label="机器人与会话列表">
+            <div class="chat-sidebar-top">
+              <button id="btn-chat-bot-switcher" type="button" class="chat-bot-switcher" aria-haspopup="listbox" aria-expanded="false">
+                <span class="chat-bot-switcher-left">
+                  <span id="chat-bot-status-dot" class="chat-bot-dot"></span>
+                  <span id="chat-bot-switcher-name" class="chat-bot-switcher-name">办公助手</span>
+                  <span id="chat-bot-switcher-sub" class="chat-bot-switcher-sub">· 企微</span>
+                </span>
+                <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+              </button>
+
+              <div class="chat-session-search-wrap">
+                <span class="search-icon-wrap" data-icon="search"></span>
+                <input id="chat-session-search" type="search" placeholder="搜索联系人、群或消息..." aria-label="搜索联系人、群或消息" />
+              </div>
+
+              <div id="chat-session-type-tabs" class="chat-type-tabs" role="tablist" aria-label="会话类型筛选">
+                <button type="button" class="chat-type-tab active" data-session-type="all" role="tab" aria-selected="true">全部 <span id="chat-type-all-count">0</span></button>
+                <button type="button" class="chat-type-tab" data-session-type="dm" role="tab" aria-selected="false">私聊 <span id="chat-type-dm-count">0</span></button>
+                <button type="button" class="chat-type-tab" data-session-type="group" role="tab" aria-selected="false">群聊 <span id="chat-type-group-count">0</span></button>
+              </div>
+            </div>
+
+            <div class="chat-sessions-head">
+              <span id="chat-sessions-heading" class="chat-sessions-heading">该机器人名下会话</span>
+              <span id="chat-sessions-count" class="chat-sessions-count">0 个</span>
+            </div>
+
+            <div id="chat-sessions-scroll" class="chat-sessions-scroll">
+              <div id="chat-sessions-list" class="chat-sessions-list" role="listbox" aria-label="聊天窗口列表"></div>
+              <button id="btn-chat-search-fulltext-shortcut" type="button" class="chat-fulltext-shortcut hidden">
+                <span class="btn-icon" data-icon="search"></span>
+                <span id="chat-fulltext-shortcut-label">在历史消息中全文搜索</span>
+              </button>
+              <div id="chat-sessions-load-more-row" class="list-load-more-row hidden">
+                <button id="btn-sessions-load-more" type="button" class="btn btn-subtle btn-xs">加载更多会话</button>
+              </div>
+            </div>
+
+            <div class="chat-sidebar-footer">
+              <span id="chat-sidebar-footer-tip">切换顶部菜单可查看其他机器人</span>
+              <span id="chat-sidebar-bot-index" class="chat-sidebar-bot-index">1 / 1</span>
+            </div>
+          </aside>
+
+          <!-- 右侧：极简单行顶栏 + 弹出日历/设置 + 气泡聊天流 -->
+          <div class="chat-main">
+            <header class="chat-header">
+              <div class="chat-header-info">
+                <h2 id="chat-active-title" class="chat-active-title">全部窗口</h2>
+                <p id="chat-active-subtitle" class="chat-active-subtitle">正在加载会话...</p>
+              </div>
+              <div class="chat-header-actions">
+                <button id="btn-chat-toggle-search" type="button" class="chat-icon-btn" title="搜索当前会话历史消息" aria-label="搜索历史消息" aria-expanded="false">
+                  <span class="btn-icon" data-icon="search"></span>
+                </button>
+                <div id="chat-cal-trigger-wrap" class="chat-cal-trigger-wrap">
+                  <button id="btn-chat-calendar-toggle" type="button" class="chat-cal-btn" title="按日期查看历史消息" aria-haspopup="dialog" aria-expanded="false">
+                    <span class="btn-icon" data-icon="calendar"></span>
+                    <span id="chat-calendar-btn-label">日历</span>
+                    <span id="msg-cal-today-live-dot" class="msg-cal-today-live-dot hidden" aria-hidden="true"></span>
+                  </button>
+                  <button id="btn-chat-calendar-clear" type="button" class="chat-cal-clear-btn hidden" title="清除日期筛选，回到连续最新对话" aria-label="清除日期筛选">
+                    <span class="btn-icon" data-icon="close"></span>
+                  </button>
+                </div>
+                <button id="btn-chat-session-settings" type="button" class="chat-icon-btn hidden" title="窗口备注与回复设置" aria-label="窗口备注与回复设置" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="btn-icon" data-icon="settings"></span>
+                </button>
+                <button id="btn-messages-refresh" type="button" class="chat-icon-btn" title="刷新会话与最新对话" aria-label="刷新会话与最新对话">
+                  <span class="btn-icon" data-icon="refresh"></span>
+                </button>
+              </div>
+
+              <!-- 日历弹出浮层（平时隐藏，点击右上角日历按钮展开） -->
+              <div id="chat-calendar-popover" class="chat-popover chat-cal-popover hidden" role="dialog" aria-label="按日期筛选消息">
+                <div class="msg-cal-head">
+                  <div class="msg-cal-nav-group">
+                    <button id="btn-cal-prev-month" type="button" class="msg-cal-nav-btn" title="上个月" aria-label="上个月">
+                      <span class="btn-icon" data-icon="chevronLeft"></span>
+                    </button>
+                    <span id="msg-cal-month-label" class="msg-cal-month-label">-</span>
+                    <button id="btn-cal-next-month" type="button" class="msg-cal-nav-btn" title="下个月" aria-label="下个月">
+                      <span class="btn-icon" data-icon="chevronRight"></span>
+                    </button>
+                  </div>
+                  <div class="chat-cal-head-right">
+                    <button id="btn-cal-today" type="button" class="chat-cal-pill-btn" title="定位到今天或最近有消息日">今天</button>
+                    <button id="btn-cal-clear-date" type="button" class="chat-cal-pill-btn chat-cal-pill-btn--accent" title="取消日期筛选，回到连续最新对话">全部最新</button>
+                  </div>
+                </div>
+                <div class="msg-cal-weekdays" aria-hidden="true">
+                  <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+                </div>
+                <div id="msg-cal-grid" class="msg-cal-grid" role="grid" aria-label="按天消息日历"></div>
+                <div class="msg-cal-jump-row">
+                  <button id="btn-cal-prev-active" type="button" class="btn btn-subtle btn-xs msg-cal-jump-btn" disabled>
+                    <span class="btn-icon" data-icon="chevronLeft"></span>
+                    <span>上一有消息日</span>
+                  </button>
+                  <button id="btn-cal-next-active" type="button" class="btn btn-subtle btn-xs msg-cal-jump-btn" disabled>
+                    <span>下一有消息日</span>
+                    <span class="btn-icon" data-icon="chevronRight"></span>
+                  </button>
+                </div>
+                <div id="msg-cal-foot" class="msg-cal-foot">点右上角日历展开，平时隐藏不占位</div>
+              </div>
+
+              <!-- 会话设置弹出浮层（收拢原「会话」面板的改备注/回复模式/权限信息） -->
+              <div id="chat-settings-popover" class="chat-popover chat-settings-popover hidden" role="dialog" aria-label="当前窗口设置">
+                <div class="chat-settings-head">
+                  <strong id="chat-setting-title">-</strong>
+                  <span id="chat-setting-meta" class="chat-settings-meta">-</span>
+                </div>
+                <div class="chat-settings-row">
+                  <span class="chat-settings-label">显示备注</span>
+                  <button id="btn-chat-setting-alias" type="button" class="btn btn-subtle btn-xs btn-with-icon">
+                    <span class="btn-icon" data-icon="edit"></span>
+                    <span>修改备注</span>
+                  </button>
+                </div>
+                <div class="chat-settings-row">
+                  <label class="chat-settings-label" for="chat-setting-reply-mode">回复方式</label>
+                  <select id="chat-setting-reply-mode" class="chat-settings-select">
+                    <option value="auto">自动回复</option>
+                    <option value="mention_only">仅 @ 回复</option>
+                    <option value="silent">静默观察</option>
+                  </select>
+                </div>
+                <div class="chat-settings-row">
+                  <span class="chat-settings-label">权限组</span>
+                  <span id="chat-setting-perm-label" class="chat-settings-value">-</span>
+                </div>
+                <div class="chat-settings-footer">
+                  <button id="btn-chat-setting-goto-channel" type="button" class="ch-jump-btn">
+                    <span>前往接入渠道配置权限</span>
+                    <span aria-hidden="true">↗</span>
+                  </button>
+                </div>
+              </div>
+            </header>
+
+            <!-- 按需展开的行内全文搜索条 -->
+            <div id="chat-inline-search-bar" class="chat-inline-search-bar hidden">
+              <div class="chat-inline-search-input-wrap">
+                <span class="search-icon-wrap" data-icon="search"></span>
+                <input id="messages-search-input" type="search" placeholder="全文检索当前范围的历史消息..." aria-label="全文检索历史消息" />
+              </div>
+              <button id="btn-chat-search-clear" type="button" class="btn btn-subtle btn-xs">关闭搜索</button>
+            </div>
+
+            <!-- 按需出现的上下文状态条（选中日期 / 搜索命中 / 新消息 / 分段裁剪提示） -->
+            <div id="chat-context-banner" class="chat-context-banner hidden">
+              <div class="chat-context-banner-left">
+                <span id="messages-active-date-title" class="chat-context-title">连续最新对话</span>
+                <span id="messages-count-badge" class="pill pill-muted">0 条</span>
+                <span id="messages-window-badge" class="pill pill-muted hidden">仅展示最近 240 条</span>
+              </div>
+              <div class="chat-context-banner-actions">
+                <button id="btn-messages-live-notice" type="button" class="msg-live-notice hidden">收到新消息 · 查看</button>
+                <button id="btn-messages-return-search" type="button" class="btn btn-subtle btn-xs hidden">返回搜索</button>
+                <button id="btn-messages-back-latest" type="button" class="btn btn-subtle btn-xs hidden">回到最新</button>
+                <button id="btn-messages-scroll-bottom" type="button" class="btn btn-subtle btn-xs">跳到最新</button>
+              </div>
+            </div>
+
+            <div id="messages-timeline" class="msg-timeline chat-timeline">
+              <div id="messages-load-older-row" class="list-load-more-row hidden">
+                <button id="btn-messages-load-older" type="button" class="btn btn-subtle btn-sm">加载更早消息</button>
+              </div>
+              <div id="messages-list" class="msg-list"></div>
+              <div id="messages-load-newer-row" class="list-load-more-row hidden">
+                <button id="btn-messages-load-newer" type="button" class="btn btn-subtle btn-sm">加载更晚消息</button>
+              </div>
+            </div>
+
+            <!-- 底部安全/衔接栏：主人直聊正式输入区，外聊与群聊明确只读保护 -->
+            <div id="chat-footer-bar" class="chat-footer-bar">
+              <div id="chat-footer-owner" class="chat-footer-owner hidden">
+                <div id="chat-thinking-bar" class="chat-thinking-bar hidden" role="status" aria-live="polite">
+                  <span class="chat-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                  <span id="chat-thinking-text" class="chat-thinking-text">正在思考...</span>
+                </div>
+                <div class="chat-composer">
+                  <textarea
+                    id="chat-composer-input"
+                    class="chat-composer-input"
+                    rows="1"
+                    maxlength="20000"
+                    placeholder="发消息给当前机器人…（Enter 发送，Shift+Enter 换行）"
+                    aria-label="发送消息给当前机器人"
+                  ></textarea>
+                  <div class="chat-composer-bar">
+                    <span id="chat-footer-owner-hint" class="chat-composer-hint">应用内直聊 · 超级管理员权限</span>
+                    <div class="chat-composer-actions">
+                      <span id="chat-composer-status" class="chat-composer-status hidden"></span>
+                      <button id="btn-chat-send" type="button" class="btn btn-primary chat-send-btn" disabled>
+                        <span id="btn-chat-send-label">发送</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="chat-footer-readonly" class="chat-footer-readonly">
+                <span class="btn-icon" data-icon="lock"></span>
+                <span id="chat-footer-readonly-text">仅支持在「主人」直聊窗口发消息 · 当前外部/群聊窗口只读浏览，不从桌面端代发</span>
+                <button id="btn-chat-goto-owner" type="button" class="btn btn-subtle btn-xs chat-footer-readonly-btn hidden">切到主人直聊</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: 记忆（780px 居中极简上下分节） -->
+      <section class="tab-panel" id="tab-memory">
+        <div class="mem-page">
+          <header class="mem-page-header">
+            <div class="mem-page-title-group">
+              <h2 class="mem-page-title">记忆</h2>
+              <span class="mem-page-sub">管理数字员工的长期规矩与可复用技能</span>
+              <span id="memory-dirty-pill" class="bot-dirty-indicator hidden">未保存</span>
+            </div>
+            <div class="mem-page-actions">
+              <button id="btn-memory-expand" type="button" class="mem-ghost-btn" aria-pressed="false">
+                <span class="btn-icon" data-icon="expand"></span>
+                <span id="btn-memory-expand-label">放大编辑</span>
+              </button>
+              <button id="btn-save-memory" type="button" class="btn btn-primary mem-save-btn">保存记忆</button>
+            </div>
+          </header>
+
+          <!-- 上半区：长期记忆 -->
+          <section class="mem-section" aria-label="长期记忆">
+            <div class="mem-section-head">
+              <div class="mem-section-heading">
+                <h3 class="mem-section-title">长期记忆</h3>
+                <span class="cfg-role-dot" aria-hidden="true">·</span>
+                <span class="mem-section-desc">自动注入每次对话的协作原则与主人偏好</span>
+              </div>
+              <button id="btn-memory-scope" type="button" class="mem-scope-btn" aria-haspopup="listbox" aria-expanded="false" title="查看记忆归属范围">
+                <span id="memory-scope-label">全局共享 MEMORY.md</span>
+                <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+              </button>
+            </div>
+
+            <div id="memory-editor-wrap" class="mem-editor-wrap">
+              <textarea id="txt-memory" class="mem-textarea" rows="11" placeholder="在这里维护对外公开口径、内部协作偏好与主人专属偏好..."></textarea>
+            </div>
+            <div id="memory-warnings" class="warn-banner hidden"></div>
+            <div class="mem-editor-meta">
+              <span id="memory-format-status" class="mem-meta-left">格式校验通过 · 0 个有效分节</span>
+              <span id="memory-save-status" class="mem-meta-right">已同步</span>
+            </div>
+          </section>
+
+          <hr class="mem-divider" />
+
+          <!-- 下半区：技能管理（待审核 / 已安装 / 已驳回） -->
+          <section class="mem-section" aria-label="技能管理">
+            <div class="mem-section-head">
+              <div class="mem-section-heading">
+                <h3 class="mem-section-title">技能管理</h3>
+                <span class="cfg-role-dot" aria-hidden="true">·</span>
+                <span class="mem-section-desc">审核自动提炼的经验草稿，或查看已安装技能</span>
+              </div>
+              <div id="skills-status-tabs" class="mem-seg-tabs" role="tablist" aria-label="技能状态筛选">
+                <button type="button" class="mem-seg-btn active" data-skill-tab="pending_review" role="tab" aria-selected="true">
+                  <span>待审核</span>
+                  <span id="skills-tab-pending-count" class="mem-seg-count">0</span>
+                </button>
+                <button type="button" class="mem-seg-btn" data-skill-tab="installed" role="tab" aria-selected="false">
+                  <span>已安装</span>
+                  <span id="skills-tab-installed-count" class="mem-seg-count">0</span>
+                </button>
+                <button type="button" class="mem-seg-btn" data-skill-tab="rejected" role="tab" aria-selected="false">
+                  <span>已驳回</span>
+                  <span id="skills-tab-rejected-count" class="mem-seg-count">0</span>
+                </button>
+              </div>
+            </div>
+            <div id="skills-list" class="mem-skills-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- Tab 5: 联调 -->
+      <section class="tab-panel" id="tab-simulator">
+        <div class="panel-card">
+          <div class="section-head">
+            <h2>本地模拟发消息（不发真实企微）</h2>
+            <button id="btn-goto-messages" type="button" class="btn btn-sm">去「聊天」看气泡对话</button>
+          </div>
+          <div class="form-grid two-col">
+            <label class="field">
+              <span>窗口类型</span>
+              <select id="sim-chat-type">
+                <option value="dm">私聊</option>
+                <option value="group">群聊</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>信任等级</span>
+              <select id="sim-tier">
+                <option value="owner">主人</option>
+                <option value="internal">内部同事</option>
+                <option value="external">外部客户</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>发送人 ID</span>
+              <input id="sim-sender-id" type="text" value="sim_owner" placeholder="例如：sim_owner" />
+            </label>
+            <label class="field">
+              <span>窗口 ID</span>
+              <input id="sim-chat-id" type="text" value="sim_local_test" />
+            </label>
+            <label class="field span-2">
+              <span>消息内容</span>
+              <input id="sim-content" type="text" placeholder="输入测试消息，如：你好 或 帮我查一下目录" />
+            </label>
+          </div>
+          <div class="save-bar section-gap-top">
+            <button id="btn-sim-send" type="button" class="btn btn-primary">发送模拟消息</button>
+          </div>
+        </div>
+        <div class="panel-card">
+          <div class="section-head">
+            <h2>联调窗口最近回执</h2>
+            <span class="hint">仅展示本地模拟会话的最新几条消息，真实渠道对话请查看左侧「聊天」</span>
+          </div>
+          <div id="sim-recent-preview" class="stack-list"></div>
+        </div>
+        <details id="simulator-debug-collapse" class="panel-card sim-debug-collapse">
+          <summary class="sim-debug-summary">
+            <span class="sim-debug-title">调试与后台诊断</span>
+            <span class="hint">仅排查同步或环境异常时展开</span>
+          </summary>
+          <div id="simulator-archive-sync-card" class="sim-debug-body">
+            <div class="section-head">
+              <div>
+                <h3>对话归档同步诊断</h3>
+                <p class="hint">归档任务时系统会自动后台同步对应对话；仅在排查异常时使用检测。</p>
+              </div>
+              <button id="epic-sync-status-button" class="btn btn-sm" type="button">查看同步状态</button>
+            </div>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <!-- 任务详情抽屉 -->
+  <div id="task-drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="task-drawer" class="task-drawer hidden" aria-label="任务详情抽屉">
+    <div class="drawer-head">
+      <div class="drawer-head-top">
+        <span id="drawer-short-id" class="short-id-badge">#0</span>
+        <div id="drawer-title-display-wrap" class="drawer-title-wrap">
+          <h2 id="drawer-title-text" class="drawer-title"></h2>
+          <button id="btn-drawer-rename" type="button" class="btn btn-xs">改标题</button>
+        </div>
+        <div id="drawer-title-edit-wrap" class="drawer-title-edit hidden">
+          <input id="drawer-title-input" type="text" maxlength="80" placeholder="输入简短通俗的新标题" />
+          <button id="btn-drawer-rename-save" type="button" class="btn btn-primary btn-xs">保存</button>
+          <button id="btn-drawer-rename-cancel" type="button" class="btn btn-xs">取消</button>
+        </div>
+        <button id="btn-drawer-close" type="button" class="btn btn-xs btn-icon-only drawer-close-btn" title="关闭 (Esc)" aria-label="关闭任务详情">
+          <span class="btn-icon" data-icon="close"></span>
+        </button>
+      </div>
+      <div id="drawer-meta-pills" class="drawer-meta-pills"></div>
+      <div id="drawer-time-meta" class="drawer-time-meta"></div>
+    </div>
+
+    <div id="drawer-body" class="drawer-body">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <span class="drawer-section-label">执行结论</span>
+          <span id="drawer-progress-hint" class="hint"></span>
+        </div>
+        <div id="drawer-markdown-body" class="markdown-body"></div>
+      </div>
+
+      <div id="drawer-images-section" class="drawer-section hidden">
+        <div class="drawer-section-head">
+          <span class="drawer-section-label">关联产出图片预览</span>
+          <span id="drawer-images-count" class="hint">点击缩略图放大看原图</span>
+        </div>
+        <div id="drawer-images-grid" class="drawer-images-grid"></div>
+      </div>
+
+      <div id="drawer-steer-section" class="drawer-section hidden">
+        <span class="drawer-section-label">运行中途纠偏</span>
+        <div class="inline-row drawer-steer-row">
+          <input id="drawer-steer-input" type="text" placeholder="输入补充要求或纠偏指令，立即同步给子会话..." />
+          <button id="btn-drawer-steer" type="button" class="btn btn-primary btn-sm">发送纠偏</button>
+        </div>
+      </div>
+
+      <div id="drawer-resume-section" class="drawer-section hidden">
+        <div class="drawer-section-head">
+          <span class="drawer-section-label">原会话继续执行</span>
+          <span id="drawer-resume-hint" class="hint"></span>
+        </div>
+        <div class="inline-row drawer-steer-row">
+          <input id="drawer-resume-input" type="text" placeholder="可选：补充一句续跑说明，留空则直接沿用原会话继续..." />
+          <button id="btn-drawer-resume" type="button" class="btn btn-primary btn-sm">继续执行</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-footer">
+      <div class="drawer-tech-row">
+        <details id="drawer-tech-details" class="drawer-tech-details">
+          <summary class="drawer-tech-summary">调试信息</summary>
+          <div class="drawer-debug-panel">
+            <div class="drawer-debug-row">
+              <span class="drawer-debug-label">执行统计</span>
+              <span id="drawer-debug-stats" class="drawer-debug-value">-</span>
+            </div>
+            <div class="drawer-debug-row">
+              <span class="drawer-debug-label">底层编号</span>
+              <div class="drawer-debug-inline">
+                <code id="drawer-long-id"></code>
+                <button id="btn-drawer-copy-id" type="button" class="link-btn">复制</button>
+              </div>
+            </div>
+            <div class="drawer-debug-row">
+              <span class="drawer-debug-label">任务目录</span>
+              <div class="drawer-debug-path-wrap">
+                <span id="drawer-workspace-path" class="drawer-mono-path"></span>
+                <div class="drawer-workspace-btns">
+                  <button id="btn-drawer-copy-path" type="button" class="btn btn-xs btn-with-icon">
+                    <span class="btn-icon" data-icon="copy"></span>
+                    <span>复制路径</span>
+                  </button>
+                  <button id="btn-drawer-open-finder" type="button" class="btn btn-xs btn-with-icon">
+                    <span class="btn-icon" data-icon="folder"></span>
+                    <span>在 Finder 打开</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <details id="drawer-prompt-box" class="drawer-prompt-box">
+              <summary class="drawer-prompt-summary">
+                <span>原始派单指令</span>
+                <span id="drawer-prompt-preview" class="drawer-prompt-preview"></span>
+              </summary>
+              <pre id="drawer-prompt-full" class="drawer-prompt-full"></pre>
+            </details>
+          </div>
+        </details>
+        <div id="drawer-footer-actions" class="drawer-footer-actions"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 确认弹窗 -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="confirm-modal-title" class="modal-title"></h3>
+      <p id="confirm-modal-desc" class="modal-desc"></p>
+      <div class="modal-actions">
+        <button id="btn-confirm-cancel" type="button" class="btn">再想想</button>
+        <button id="btn-confirm-ok" type="button" class="btn btn-primary">确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 联系人 / 群聊一键备注弹窗 -->
+  <div id="alias-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="alias-modal-title" class="modal-title">设置联系人备注</h3>
+      <p id="alias-modal-desc" class="modal-desc"></p>
+      <label class="field">
+        <span>显示名称（留空后点清除可恢复默认）</span>
+        <input id="alias-input" type="text" maxlength="64" placeholder="例如：研发老张 / 产品交付群" />
+      </label>
+      <label class="field">
+        <span>补充说明（选填）</span>
+        <input id="alias-note-input" type="text" maxlength="120" placeholder="例如：负责订单中台接口" />
+      </label>
+      <div class="modal-actions">
+        <button id="btn-alias-clear" type="button" class="btn btn-sm">恢复默认</button>
+        <div class="modal-actions-right">
+          <button id="btn-alias-cancel" type="button" class="btn">取消</button>
+          <button id="btn-alias-save" type="button" class="btn btn-primary">保存备注</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分流规则编辑弹窗（500px 轻量模态） -->
+  <div id="routing-rule-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rule-modal-title">
+    <div class="modal-card rule-modal-card">
+      <div class="rule-modal-head">
+        <h3 id="rule-modal-title" class="rule-modal-title">编辑分流规则</h3>
+        <button id="btn-rule-modal-more" type="button" class="cfg-icon-btn" title="规则排序与删除" aria-label="规则排序与删除" aria-haspopup="menu" aria-expanded="false">
+          <span class="btn-icon" data-icon="more"></span>
+        </button>
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="rule-modal-name">规则名称</label>
+        <input id="rule-modal-name" type="text" maxlength="64" class="rule-modal-input" placeholder="例如：网页与飞书处理" />
+        <span id="rule-modal-name-error" class="field-error hidden">请填写规则名称</span>
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="rule-modal-kw-input">触发关键词</label>
+        <div id="rule-modal-kw-box" class="kw-tag-box">
+          <div id="rule-modal-kw-tags" class="kw-tag-list"></div>
+          <input id="rule-modal-kw-input" type="text" class="kw-tag-input" placeholder="输入关键词后按回车或逗号添加" />
+        </div>
+      </div>
+
+      <div class="rule-modal-row-pair">
+        <button id="btn-rule-modal-harness" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+          <span class="cfg-select-label">工具</span>
+          <span class="cfg-select-right">
+            <span id="rule-modal-harness-value" class="cfg-select-value">-</span>
+            <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+          </span>
+        </button>
+        <button id="btn-rule-modal-effort" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+          <span class="cfg-select-label">思考深度</span>
+          <span class="cfg-select-right">
+            <span id="rule-modal-effort-value" class="cfg-select-value">自动</span>
+            <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+          </span>
+        </button>
+      </div>
+
+      <div class="rule-modal-model-block">
+        <button id="btn-rule-modal-model" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+          <span class="cfg-select-label">模型</span>
+          <span class="cfg-select-right">
+            <span id="rule-modal-model-value" class="cfg-select-value">-</span>
+            <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+          </span>
+        </button>
+        <div id="rule-modal-custom-wrap" class="cfg-custom-model-wrap hidden">
+          <input id="rule-modal-custom-input" type="text" maxlength="128" placeholder="输入模型名称，如 gemini-4-pro" />
+          <span id="rule-modal-custom-error" class="field-error hidden">请填写模型名称</span>
+        </div>
+      </div>
+
+      <div class="rule-modal-toggle-row">
+        <label class="rule-modal-toggle-label" for="rule-modal-enabled">启用规则</label>
+        <label class="haro-switch" aria-label="启用规则">
+          <input id="rule-modal-enabled" type="checkbox" checked />
+          <span class="haro-switch-track"></span>
+        </label>
+      </div>
+
+      <div class="rule-modal-footer">
+        <button id="btn-rule-modal-cancel" type="button" class="rule-modal-cancel-btn">取消</button>
+        <button id="btn-rule-modal-save" type="button" class="rule-modal-done-btn">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 权限组编辑弹窗（500px 轻量模态，对齐分流规则弹窗手感） -->
+  <div id="perm-group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="perm-modal-title">
+    <div class="modal-card rule-modal-card perm-modal-card">
+      <div class="rule-modal-head">
+        <h3 id="perm-modal-title" class="rule-modal-title">编辑权限组</h3>
+        <div class="perm-modal-head-actions">
+          <button id="btn-perm-modal-more" type="button" class="cfg-icon-btn" title="排序与删除" aria-label="排序与删除" aria-haspopup="menu" aria-expanded="false">
+            <span class="btn-icon" data-icon="more"></span>
+          </button>
+          <button id="btn-perm-modal-close" type="button" class="cfg-icon-btn" title="关闭" aria-label="关闭">
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="perm-modal-usage-banner" class="perm-modal-usage hidden"></div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="perm-modal-name">权限组名称</label>
+        <input id="perm-modal-name" type="text" maxlength="32" class="rule-modal-input" placeholder="例如：只读权限组、客户接待组" />
+        <span id="perm-modal-name-error" class="field-error hidden">请填写权限组名称</span>
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="perm-modal-desc">简短说明（选填）</label>
+        <input id="perm-modal-desc" type="text" maxlength="120" class="rule-modal-input" placeholder="一句话说明这个组适合谁" />
+      </div>
+
+      <div id="perm-modal-super-banner" class="perm-super-banner hidden">
+        <strong>超级管理员组（全部开放）</strong>
+        <span>拥有完整派单、改代码、审批、长期记忆与全局历史检索权限；仅私聊可选，群聊不可绑定。你仍可在下方补充自定义备注规则。</span>
+      </div>
+
+      <div id="perm-modal-guardrails" class="perm-guardrails-box">
+        <div class="perm-guardrail-head">
+          <span class="rule-modal-label">底线护栏（可选 · 后端硬拦截）</span>
+        </div>
+        <div class="perm-guardrail-row">
+          <div class="perm-guardrail-meta">
+            <label class="perm-guardrail-title" for="perm-modal-allow-spawn">允许派后台任务</label>
+            <span class="perm-guardrail-sub">关闭时仅纯聊天问答，后端硬拦截所有派单与后台操控工具</span>
+          </div>
+          <label class="haro-switch" aria-label="允许派后台任务">
+            <input id="perm-modal-allow-spawn" type="checkbox" />
+            <span class="haro-switch-track"></span>
+          </label>
+        </div>
+        <div id="perm-modal-readonly-row" class="perm-guardrail-row">
+          <div class="perm-guardrail-meta">
+            <label class="perm-guardrail-title" for="perm-modal-readonly-only">仅限只读不改文件/命令</label>
+            <span class="perm-guardrail-sub">开启时后台任务强制走物理只读沙盒，禁止改代码与执行写入</span>
+          </div>
+          <label class="haro-switch" aria-label="仅限只读不改文件或命令">
+            <input id="perm-modal-readonly-only" type="checkbox" />
+            <span class="haro-switch-track"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="rule-modal-field perm-custom-rules-field">
+        <div class="perm-custom-rules-head">
+          <label class="rule-modal-label" for="perm-modal-rule-input">自定义权限规则（大白话，真实注入生效）</label>
+        </div>
+        <div id="perm-modal-rules-list" class="perm-custom-rules-list"></div>
+        <div class="perm-rule-add-row">
+          <input id="perm-modal-rule-input" type="text" maxlength="240" class="rule-modal-input" placeholder="输入一条规则按回车添加，如：禁止对外报价、只能查飞书文档" />
+          <button id="btn-perm-add-rule" type="button" class="btn btn-subtle btn-sm">添加</button>
+        </div>
+        <div class="perm-rule-presets" aria-label="常用示例规则">
+          <span class="perm-preset-label">快捷示例：</span>
+          <button type="button" class="perm-preset-chip" data-perm-preset="禁止对外报价或承诺交付时间">+ 禁止对外报价</button>
+          <button type="button" class="perm-preset-chip" data-perm-preset="只能查飞书文档和业务代码，禁止修改仓库文件">+ 仅查飞书与代码</button>
+          <button type="button" class="perm-preset-chip" data-perm-preset="严禁透露内部代码路径与内部人员信息">+ 不露内部信息</button>
+        </div>
+      </div>
+
+      <div class="rule-modal-footer">
+        <button id="btn-perm-modal-cancel" type="button" class="rule-modal-cancel-btn">取消</button>
+        <button id="btn-perm-modal-save" type="button" class="rule-modal-done-btn">保存权限组</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 接入渠道新增/编辑凭证弹窗（500px 轻量模态） -->
+  <div id="channel-cred-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ch-modal-title">
+    <div class="modal-card rule-modal-card">
+      <div class="rule-modal-head">
+        <h3 id="ch-modal-title" class="rule-modal-title">编辑渠道凭证</h3>
+        <button id="btn-ch-modal-more" type="button" class="cfg-icon-btn" title="删除渠道" aria-label="删除渠道" aria-haspopup="menu" aria-expanded="false">
+          <span class="btn-icon" data-icon="more"></span>
+        </button>
+      </div>
+
+      <div class="rule-modal-field">
+        <span class="rule-modal-label">入口平台</span>
+        <div id="ch-modal-kind-picker" class="cfg-segment-group" role="radiogroup" aria-label="入口平台"></div>
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="ch-modal-name">渠道名称</label>
+        <input id="ch-modal-name" type="text" maxlength="48" class="rule-modal-input" placeholder="例如：企业微信 · 办公助手" />
+      </div>
+
+      <div id="ch-modal-appid-field" class="rule-modal-field">
+        <label id="lbl-ch-modal-appid" class="rule-modal-label" for="ch-modal-appid">Bot ID（AccessKey）</label>
+        <input id="ch-modal-appid" type="text" class="rule-modal-input cfg-mono-input" placeholder="填写平台 Bot ID / App ID" />
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="ch-modal-secret">
+          <span id="lbl-ch-modal-secret">Secret Key</span>
+          <span id="ch-modal-secret-badge" class="cfg-inline-muted"></span>
+        </label>
+        <div class="ch-tg-secret-wrap">
+          <input id="ch-modal-secret" type="password" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="留空表示保持本地已保存密钥不变" />
+          <button id="btn-ch-modal-toggle-secret" type="button" class="ch-tg-eye-btn" title="显示或隐藏密钥" aria-label="显示或隐藏密钥" aria-pressed="false">
+            <span class="btn-icon" data-icon="eye"></span>
+          </button>
+        </div>
+      </div>
+
+      <div id="ch-modal-proxy-field" class="rule-modal-field hidden">
+        <label class="rule-modal-label" for="ch-modal-proxy">代理地址（选填 · HTTP / HTTPS / SOCKS5）</label>
+        <input id="ch-modal-proxy" type="text" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="留空自动沿用系统/环境代理，如 http://127.0.0.1:7890" />
+        <div class="ch-modal-tg-actions">
+          <button id="btn-ch-modal-tg-verify" type="button" class="ch-tg-verify-btn">测试连接</button>
+          <span id="ch-modal-tg-feedback" class="ch-modal-tg-feedback"></span>
+        </div>
+      </div>
+
+      <div class="rule-modal-toggle-row">
+        <label class="rule-modal-toggle-label" for="ch-modal-enabled">启用连接</label>
+        <label class="haro-switch" aria-label="启用连接">
+          <input id="ch-modal-enabled" type="checkbox" checked />
+          <span class="haro-switch-track"></span>
+        </label>
+      </div>
+
+      <div class="rule-modal-footer">
+        <button id="btn-ch-modal-cancel" type="button" class="rule-modal-cancel-btn">取消</button>
+        <button id="btn-ch-modal-save" type="button" class="rule-modal-done-btn">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 重命名机器人弹窗 -->
+  <div id="bot-rename-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bot-rename-title">
+    <div class="modal-card rule-modal-card">
+      <div class="rule-modal-head">
+        <h3 id="bot-rename-title" class="rule-modal-title">重命名机器人</h3>
+      </div>
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="bot-rename-input">机器人名称</label>
+        <input id="bot-rename-input" type="text" maxlength="40" class="rule-modal-input" placeholder="例如：办公助手" />
+      </div>
+      <div class="rule-modal-footer">
+        <button id="btn-bot-rename-cancel" type="button" class="rule-modal-cancel-btn">取消</button>
+        <button id="btn-bot-rename-save" type="button" class="rule-modal-done-btn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 首次启动引导创建机器人向导（仅 0 机器人且未跳过时自动展示，默认不接外部渠道） -->
+  <div id="first-bot-onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
+    <div class="modal-card rule-modal-card onboarding-modal-card">
+      <div class="onboarding-modal-hero">
+        <div class="onboarding-brand-mark" aria-hidden="true">
+          <img src="/haro-logo.svg" alt="" class="onboarding-brand-logo" />
+        </div>
+        <div class="onboarding-hero-copy">
+          <h3 id="onboarding-modal-title" class="onboarding-modal-title">创建你的第一个机器人</h3>
+          <p class="onboarding-modal-subtitle">无需配置外部渠道，建好就能在 Haro 应用内直接对话。</p>
+        </div>
+      </div>
+
+      <div class="rule-modal-field">
+        <label class="rule-modal-label" for="onboarding-bot-name">机器人名称 <span class="onboarding-required-mark">*</span></label>
+        <input id="onboarding-bot-name" type="text" maxlength="40" class="rule-modal-input" placeholder="例如：哈罗助手、研发搭档、日常助理" value="哈罗助手" />
+      </div>
+
+      <div class="rule-modal-field">
+        <span class="rule-modal-label">AI 引擎与模型</span>
+        <div class="onboarding-engine-grid">
+          <button id="btn-onboarding-harness" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+            <span class="cfg-select-label">引擎</span>
+            <span class="cfg-select-right">
+              <span id="onboarding-harness-value" class="cfg-select-value">Antigravity</span>
+              <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+            </span>
+          </button>
+          <button id="btn-onboarding-model" type="button" class="cfg-select-pill" aria-haspopup="listbox" aria-expanded="false">
+            <span class="cfg-select-label">模型</span>
+            <span class="cfg-select-right">
+              <span id="onboarding-model-value" class="cfg-select-value">跟随工具默认</span>
+              <span class="cfg-select-chevron" data-icon="chevronDown"></span>
+            </span>
+          </button>
+        </div>
+        <div id="onboarding-custom-model-wrap" class="onboarding-custom-model-wrap hidden">
+          <input id="onboarding-custom-model-input" type="text" class="rule-modal-input cfg-mono-input" placeholder="输入自定义模型名称，如 gpt-5.4 / claude-sonnet-4-6" />
+        </div>
+        <p id="onboarding-harness-status" class="onboarding-field-hint">正在检测本机可用的 AI 引擎...</p>
+      </div>
+
+      <div class="onboarding-channel-card">
+        <div class="onboarding-channel-head">
+          <div class="onboarding-channel-info">
+            <div class="onboarding-channel-title-row">
+              <span class="onboarding-channel-title">接入外部渠道</span>
+              <span id="onboarding-channel-badge" class="onboarding-channel-badge">默认不接入</span>
+            </div>
+            <p class="onboarding-channel-desc">暂不接入外部渠道，直接在 Haro 应用内聊天（后续可随时在机器人配置里补充企微或 Telegram）。</p>
+          </div>
+          <label class="haro-switch onboarding-channel-switch" aria-label="顺手配置外部渠道">
+            <input id="onboarding-channel-toggle" type="checkbox" />
+            <span class="haro-switch-track"></span>
+          </label>
+        </div>
+
+        <div id="onboarding-channel-panel" class="onboarding-channel-panel hidden">
+          <div class="rule-modal-field">
+            <span class="rule-modal-label">选择平台</span>
+            <div id="onboarding-channel-kind-picker" class="cfg-segment-group" role="radiogroup" aria-label="接入平台">
+              <button type="button" class="cfg-segment-btn is-active" data-onboarding-ch="wecom" role="radio" aria-checked="true">企业微信</button>
+              <button type="button" class="cfg-segment-btn" data-onboarding-ch="telegram" role="radio" aria-checked="false">Telegram</button>
+            </div>
+          </div>
+
+          <div id="onboarding-ch-wecom-fields" class="onboarding-ch-fields">
+            <div class="rule-modal-field">
+              <label class="rule-modal-label" for="onboarding-wecom-appid">Bot ID（AccessKey）</label>
+              <input id="onboarding-wecom-appid" type="text" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="填写企业微信智能机器人 Bot ID" />
+            </div>
+            <div class="rule-modal-field">
+              <label class="rule-modal-label" for="onboarding-wecom-secret">Secret Key</label>
+              <div class="ch-tg-secret-wrap">
+                <input id="onboarding-wecom-secret" type="password" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="填写企业微信 Secret Key" />
+                <button id="btn-onboarding-toggle-wecom-secret" type="button" class="ch-tg-eye-btn" title="显示或隐藏密钥" aria-label="显示或隐藏密钥" aria-pressed="false">
+                  <span class="btn-icon" data-icon="eye"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="onboarding-ch-tg-fields" class="onboarding-ch-fields hidden">
+            <div class="rule-modal-field">
+              <label class="rule-modal-label" for="onboarding-tg-token">Bot Token</label>
+              <div class="ch-tg-secret-wrap">
+                <input id="onboarding-tg-token" type="password" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="从 @BotFather 获取的 Token" />
+                <button id="btn-onboarding-toggle-tg-token" type="button" class="ch-tg-eye-btn" title="显示或隐藏 Token" aria-label="显示或隐藏 Token" aria-pressed="false">
+                  <span class="btn-icon" data-icon="eye"></span>
+                </button>
+              </div>
+            </div>
+            <div class="rule-modal-field">
+              <label class="rule-modal-label" for="onboarding-tg-proxy">代理地址（选填）</label>
+              <input id="onboarding-tg-proxy" type="text" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="留空自动沿用系统代理，如 http://127.0.0.1:7890" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p id="onboarding-form-error" class="onboarding-form-error hidden" role="alert"></p>
+
+      <div class="onboarding-modal-footer">
+        <button id="btn-onboarding-skip" type="button" class="rule-modal-cancel-btn">稍后再说</button>
+        <button id="btn-onboarding-submit" type="button" class="btn btn-primary onboarding-submit-btn">创建并开始聊天</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 原图预览灯箱 -->
+  <div id="image-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span id="lightbox-filename" class="lightbox-filename"></span>
+        <div class="lightbox-actions">
+          <button id="btn-lightbox-zoom" type="button" class="btn btn-xs">放大查看</button>
+          <button id="btn-lightbox-close" type="button" class="btn btn-xs">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div id="lightbox-img-wrap" class="lightbox-img-wrap">
+        <img id="lightbox-img" class="lightbox-img" alt="任务产出原图预览" />
+      </div>
+    </div>
+  </div>
+
+  <div id="epic-modal-backdrop" class="epic-backdrop" hidden></div>
+  <aside id="epic-modal-panel" class="epic-modal-panel" role="dialog" aria-modal="true" aria-labelledby="epic-modal-title" hidden>
+    <header id="epic-modal-header" class="epic-modal-header"></header>
+    <div class="epic-modal-scroll">
+      <p id="epic-modal-error" class="epic-error" role="alert" hidden></p>
+      <div id="epic-modal-content"></div>
+    </div>
+    <footer id="epic-modal-actions" class="epic-modal-actions"></footer>
+  </aside>
+  <script src="markdown.js"></script>
+  <script src="ui-helpers.js"></script>
+  <script src="epics.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
