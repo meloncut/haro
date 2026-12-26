@@ -1150,4 +1150,191 @@ mod tests {
         assert_eq!(parse_kook_target_id("group:kook_998877").unwrap(), "998877");
         assert!(parse_kook_target_id("   ").is_err());
     }
+
+    #[tokio::test]
+    async fn kook_end_to_end_gateway_websocket_stream_reply_and_image_roundtrip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        // 1. 启动本地真实 WebSocket Gateway 模拟服务器
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_addr = ws_listener.local_addr().unwrap();
+        let ws_server = tokio::spawn(async move {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            // 发送 HELLO (s=1)
+            let hello = json!({
+                "s": 1,
+                "d": { "code": 0, "session_id": "sess-e2e-001" }
+            });
+            ws.send(WsMessage::Text(hello.to_string().into())).await.unwrap();
+
+            // 发送一条私聊事件 (s=0, sn=1)
+            let dm_event = json!({
+                "s": 0,
+                "sn": 1,
+                "d": {
+                    "channel_type": "PERSON",
+                    "type": 9,
+                    "target_id": "90001",
+                    "author_id": "10086",
+                    "content": "哈罗在吗",
+                    "msg_id": "kook-msg-e2e-1",
+                    "msg_timestamp": 1798276100000i64,
+                    "extra": {
+                        "author": {
+                            "id": "10086",
+                            "username": "melon",
+                            "nickname": "西瓜",
+                            "identify_num": "0001",
+                            "bot": false
+                        }
+                    }
+                }
+            });
+            ws.send(WsMessage::Text(dm_event.to_string().into())).await.unwrap();
+
+            // 保持连接直到客户端关闭
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        // 2. 启动本地轻量 HTTP API 模拟服务器（覆盖 user/me, gateway/index, direct-message/create+update, asset/create）
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_srv = recorded.clone();
+        let ws_url = format!("ws://{ws_addr}/gateway");
+
+        let http_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = http_listener.accept().await else {
+                    break;
+                };
+                let rec = rec_srv.clone();
+                let gw = ws_url.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req_head = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_head.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    rec.lock().unwrap().push(path.to_string());
+
+                    let body = if path.starts_with("/api/v3/user/me") {
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": { "id": "90001", "username": "HaroBot", "identify_num": "8888" }
+                        })
+                    } else if path.starts_with("/api/v3/gateway/index") {
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": { "url": gw }
+                        })
+                    } else if path.starts_with("/api/v3/direct-message/create")
+                        || path.starts_with("/api/v3/message/create")
+                    {
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": { "msg_id": "reply-msg-001" }
+                        })
+                    } else if path.starts_with("/api/v3/direct-message/update")
+                        || path.starts_with("/api/v3/message/update")
+                    {
+                        json!({ "code": 0, "message": "ok", "data": {} })
+                    } else if path.starts_with("/api/v3/asset/create") {
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": { "url": "https://img.kookapp.cn/assets/e2e-test.png" }
+                        })
+                    } else {
+                        json!({ "code": 404, "message": "not found", "data": null })
+                    };
+                    let body_str = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_str.len(),
+                        body_str
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let api_base = format!("http://{http_addr}/api/v3");
+
+        // 3. 验证 verify_kook_bot_token
+        let id = verify_kook_bot_token("1/test-token==", Some(&api_base))
+            .await
+            .expect("verify_kook_bot_token must succeed");
+        assert_eq!(id.display_tag(), "HaroBot#8888");
+
+        // 4. 启动 KookChannel 并等待上线 + 收到入站私聊事件
+        let channel = KookChannel::with_api_base(api_base);
+        let received: Arc<Mutex<Vec<InboundMessage>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_in = received.clone();
+        let cb: InboundCallback = Arc::new(move |m| {
+            rec_in.lock().unwrap().push(m);
+        });
+
+        let cfg = BotChannelConfig {
+            id: "ch_kook_1".into(),
+            name: "KOOK 联调".into(),
+            channel: ChannelKind::Kook,
+            enabled: true,
+            app_id: String::new(),
+            secret: "1/test-token==".into(),
+            proxy_url: String::new(),
+            bot_username: String::new(),
+            default_permission_group_id: "guest".into(),
+            window_configs: Vec::new(),
+        };
+        channel.start_channel(cfg, cb).await.unwrap();
+
+        for _ in 0..40 {
+            if channel.is_online() && !received.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(channel.is_online(), "KookChannel should be online after HELLO");
+        assert_eq!(
+            channel.runtime_status().bot_username.as_deref(),
+            Some("HaroBot#8888")
+        );
+
+        let inbound = received.lock().unwrap().clone();
+        assert_eq!(inbound.len(), 1);
+        assert_eq!(inbound[0].chat_id, "kook_10086");
+        assert_eq!(inbound[0].content, "哈罗在吗");
+
+        // 5. 测试流式占位 -> 更新 -> 最终回复 -> 上传发图全链路
+        let sk = "dm:kook_10086";
+        assert!(channel.start_stream(sk, "正在处理...").await);
+        assert!(channel.send_reply(sk, ChatType::Dm, "kook_10086", "在的，KOOK 链路已走通！").await);
+        let img_msg_id = channel
+            .send_image(sk, ChatType::Dm, "kook_10086", "demo.png", b"\x89PNG\r\n\x1a\n")
+            .await
+            .expect("send_image must succeed");
+        assert_eq!(img_msg_id, "reply-msg-001");
+
+        channel.stop().await;
+        assert!(!channel.is_online());
+        ws_server.abort();
+        http_server.abort();
+
+        let hits = recorded.lock().unwrap();
+        assert!(hits.iter().any(|p| p.starts_with("/api/v3/user/me")));
+        assert!(hits.iter().any(|p| p.starts_with("/api/v3/gateway/index")));
+        assert!(hits.iter().any(|p| p.starts_with("/api/v3/direct-message/create")));
+        assert!(hits.iter().any(|p| p.starts_with("/api/v3/direct-message/update")));
+        assert!(hits.iter().any(|p| p.starts_with("/api/v3/asset/create")));
+    }
 }
