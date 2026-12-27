@@ -121,6 +121,7 @@ struct HubClients {
 impl HubClients {
     fn new() -> Self {
         let http = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());

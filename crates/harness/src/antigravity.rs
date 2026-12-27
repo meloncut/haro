@@ -1010,6 +1010,7 @@ impl AntigravityHarness {
             env_override: None,
             rpc_timeout_override: None,
             http: reqwest::Client::builder()
+                .no_proxy()
                 .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap(),
@@ -1037,6 +1038,7 @@ impl AntigravityHarness {
             env_override,
             rpc_timeout_override: None,
             http: reqwest::Client::builder()
+                .no_proxy()
                 .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap(),
@@ -1263,6 +1265,13 @@ impl AntigravityHarness {
         haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         if let Some(pid) = explicit_project_id.map(str::trim).filter(|s| !s.is_empty()) {
             cmd.env("ANTIGRAVITY_PROJECT_ID", pid);
+        }
+        // 当从桌面端脱离终端启动时，将 daemon/hub_*.json 探测到的本机 LS 地址与 CSRF 令牌注入 agentapi 子进程
+        if self.env_override.is_none()
+            && let Some((ls_addr, ls_csrf)) = self.ls_credentials()
+        {
+            cmd.env("ANTIGRAVITY_LS_ADDRESS", ls_addr);
+            cmd.env("ANTIGRAVITY_CSRF_TOKEN", ls_csrf);
         }
         cmd.args(args);
         cmd.kill_on_drop(true);
