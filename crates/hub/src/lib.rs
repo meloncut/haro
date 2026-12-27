@@ -27,7 +27,7 @@ pub use worker_pool::{
 pub(crate) fn resolve_antigravity_project_id(
     explicit_id: &str,
     candidate_workspaces: &[String],
-    fallback_project_name: &str,
+    fallback_project_names: &[&str],
     projects_dir_override: Option<&std::path::Path>,
 ) -> Option<String> {
     let explicit = explicit_id.trim();
@@ -49,10 +49,11 @@ pub(crate) fn resolve_antigravity_project_id(
         }
     }
     match projects_dir_override {
-        Some(dir) => {
-            haro_harness::antigravity::resolve_project_id_by_name_in(dir, fallback_project_name)
-        }
-        None => haro_harness::antigravity::resolve_project_id_by_name(fallback_project_name),
+        Some(dir) => haro_harness::antigravity::resolve_project_id_by_names_in(
+            dir,
+            fallback_project_names,
+        ),
+        None => haro_harness::antigravity::resolve_project_id_by_names(fallback_project_names),
     }
 }
 
@@ -1347,7 +1348,7 @@ mod tests {
             projects_dir.join("aaa46518-d49b-4180-8525-1277b5aa7f1f.json"),
             serde_json::json!({
                 "id": "aaa46518-d49b-4180-8525-1277b5aa7f1f",
-                "name": "企微任务会话",
+                "name": "哈罗中枢任务会话",
                 "projectResources": {
                     "resources": [{ "folderUri": format!("file://{}", tasks_canon.display()) }]
                 }
@@ -1359,7 +1360,7 @@ mod tests {
             projects_dir.join("7be9cacd-3593-4029-9f9a-47fadc6fc148.json"),
             serde_json::json!({
                 "id": "7be9cacd-3593-4029-9f9a-47fadc6fc148",
-                "name": "企微总管会话",
+                "name": "哈罗中枢聊天会话",
                 "projectResources": {
                     "resources": [{ "folderUri": format!("file://{}", orch_canon.display()) }]
                 }
@@ -1386,13 +1387,13 @@ mod tests {
             .ensure_session("dm:sim_owner", ChatType::Dm, "sim_owner", "主人", TrustTier::Owner)
             .unwrap();
 
-        // 1. 普通独立子目录任务：workspace_path 在子目录，project_id 仍稳定命中「企微任务会话」
+        // 1. 普通独立子目录任务：workspace_path 在子目录，project_id 仍稳定命中「哈罗中枢任务会话」
         let res1 = orch
             .tool_spawn_task("dm:sim_owner", "独立任务", "查资料", Some("antigravity"), None)
             .unwrap();
         let tid1 = res1["task_id"].as_str().unwrap().to_string();
 
-        // 2. 指定外部业务仓：workspace_path 指向 crmapi，project_id 依然归入「企微任务会话」
+        // 2. 指定外部业务仓：workspace_path 指向 crmapi，project_id 依然归入「哈罗中枢任务会话」
         let res2 = orch
             .tool_spawn_task(
                 "dm:sim_owner",
@@ -1453,7 +1454,13 @@ mod tests {
         );
         assert_eq!(
             r1.default_project.as_ref().map(|p| (p.name.as_str(), p.root_dir.as_path())),
-            Some(("企微任务会话", tasks_root.as_path()))
+            Some(("哈罗中枢任务会话", tasks_root.as_path()))
+        );
+        assert_eq!(
+            r1.default_project
+                .as_ref()
+                .map(|p| p.legacy_names.clone()),
+            Some(vec!["企微任务会话".to_string()])
         );
 
         let r2 = by_title("修业务仓");
@@ -1464,21 +1471,21 @@ mod tests {
         );
         assert_eq!(
             r2.default_project.as_ref().map(|p| (p.name.as_str(), p.root_dir.as_path())),
-            Some(("企微任务会话", tasks_root.as_path()))
+            Some(("哈罗中枢任务会话", tasks_root.as_path()))
         );
 
         let r3 = by_title("中枢自迭代");
         assert_eq!(r3.workspace_path, hub_repo);
         assert_eq!(r3.project_id.as_deref(), Some("explicit-tasks-proj-id"));
 
-        // 4. 确认总管留空 antigravity_project_id 时也自动锁定「企微总管会话」，不漂移到 outside-of-project
+        // 4. 确认总管留空 antigravity_project_id 时也自动锁定「哈罗中枢聊天会话」，不漂移到 outside-of-project
         orch.set_antigravity_projects_dir(&projects_dir);
         assert_eq!(
             orch.resolve_orchestrator_project_id(&settings.bots[0], &settings)
                 .as_deref(),
             Some("7be9cacd-3593-4029-9f9a-47fadc6fc148")
         );
-        // 即使总管工作区被临时改到未建档目录，仍按项目名称「企微总管会话」兜底归属
+        // 即使总管工作区被临时改到未建档目录，仍按项目名称「哈罗中枢聊天会话」兜底归属
         let mut moved_bot = settings.bots[0].clone();
         moved_bot.orchestrator_workspace = tmp.join("unmapped-orch-dir").to_string_lossy().to_string();
         settings.orchestrator_workspace = moved_bot.orchestrator_workspace.clone();
@@ -1486,6 +1493,43 @@ mod tests {
             orch.resolve_orchestrator_project_id(&moved_bot, &settings)
                 .as_deref(),
             Some("7be9cacd-3593-4029-9f9a-47fadc6fc148")
+        );
+
+        // 5. 兼容旧名项目：当本机仅存在旧名「企微总管会话 / 企微任务会话」时仍能按旧名平滑兜底命中
+        let legacy_only_dir = tmp.join("legacy-only-projects");
+        std::fs::create_dir_all(&legacy_only_dir).unwrap();
+        std::fs::write(
+            legacy_only_dir.join("legacy-orch-id.json"),
+            serde_json::json!({
+                "id": "legacy-orch-id",
+                "name": "企微总管会话",
+                "projectResources": { "resources": [] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            legacy_only_dir.join("legacy-tasks-id.json"),
+            serde_json::json!({
+                "id": "legacy-tasks-id",
+                "name": "企微任务会话",
+                "projectResources": { "resources": [] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        orch.set_antigravity_projects_dir(&legacy_only_dir);
+        assert_eq!(
+            orch.resolve_orchestrator_project_id(&moved_bot, &settings)
+                .as_deref(),
+            Some("legacy-orch-id")
+        );
+        workers.set_antigravity_projects_dir(&legacy_only_dir);
+        settings.tasks_project_id.clear();
+        let sample_task = store.get_task(&tid1).unwrap();
+        assert_eq!(
+            workers.resolve_worker_project_id(&sample_task, &settings).as_deref(),
+            Some("legacy-tasks-id")
         );
 
         let _ = std::fs::remove_dir_all(tmp);
@@ -1924,7 +1968,7 @@ mod tests {
             projects_dir.join("7be9cacd-3593-4029-9f9a-47fadc6fc148.json"),
             serde_json::json!({
                 "id": "7be9cacd-3593-4029-9f9a-47fadc6fc148",
-                "name": "企微总管会话",
+                "name": "哈罗中枢聊天会话",
                 "projectResources": { "resources": [{ "folderUri": format!("file://{}", orch_canon.display()) }] }
             })
             .to_string(),
@@ -1934,7 +1978,7 @@ mod tests {
             projects_dir.join("aaa46518-d49b-4180-8525-1277b5aa7f1f.json"),
             serde_json::json!({
                 "id": "aaa46518-d49b-4180-8525-1277b5aa7f1f",
-                "name": "企微任务会话",
+                "name": "哈罗中枢任务会话",
                 "projectResources": { "resources": [{ "folderUri": format!("file://{}", tasks_canon.display()) }] }
             })
             .to_string(),
@@ -1958,7 +2002,7 @@ mod tests {
             .unwrap();
         store.update_session("dm:mafty", None, None, Some(Some("agy:existing-orch")));
 
-        // 1. 续聊总管时必须同时携带增量 prompt 与完整人设兜底 new_session_prompt，且 project_id 锁定企微总管会话
+        // 1. 续聊总管时必须同时携带增量 prompt 与完整人设兜底 new_session_prompt，且 project_id 锁定哈罗中枢聊天会话
         orch.ingest(
             haro_core::InboundMessage {
                 images: vec![],
@@ -1997,7 +2041,14 @@ mod tests {
             );
             assert_eq!(
                 reqs[0].default_project.as_ref().map(|p| p.name.as_str()),
-                Some("企微总管会话")
+                Some("哈罗中枢聊天会话")
+            );
+            assert_eq!(
+                reqs[0]
+                    .default_project
+                    .as_ref()
+                    .map(|p| p.legacy_names.clone()),
+                Some(vec!["企微总管会话".to_string()])
             );
         }
 

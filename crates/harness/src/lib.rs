@@ -22,11 +22,29 @@ pub enum TurnRole {
 }
 
 /// 当目标会话未匹配到已有 Antigravity 项目（或显式配置的项目 ID 在本机不存在）时，
-/// 自动查找或默认创建的项目规格（项目显示名 + 绑定根目录）。
+/// 自动查找、平滑兼容旧名或默认创建的项目规格（项目显示名 + 兼容旧名 + 绑定根目录）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultProjectSpec {
     pub name: String,
+    pub legacy_names: Vec<String>,
     pub root_dir: PathBuf,
+}
+
+impl DefaultProjectSpec {
+    pub fn all_names(&self) -> Vec<&str> {
+        let mut names = Vec::with_capacity(1 + self.legacy_names.len());
+        let primary = self.name.trim();
+        if !primary.is_empty() {
+            names.push(primary);
+        }
+        for legacy in &self.legacy_names {
+            let trimmed = legacy.trim();
+            if !trimmed.is_empty() && !names.contains(&trimmed) {
+                names.push(trimmed);
+            }
+        }
+        names
+    }
 }
 
 #[derive(Debug, Clone)]

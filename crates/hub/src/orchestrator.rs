@@ -568,7 +568,7 @@ impl Orchestrator {
     }
 
     /// 计算总管会话在 Antigravity 中应归属的项目 ID：
-    /// 优先使用 `settings.antigravity_project_id`；留空时按总管工作区或固定项目名匹配「企微总管会话」。
+    /// 优先使用 `settings.antigravity_project_id`；留空时按总管工作区或固定项目名匹配「哈罗中枢聊天会话」（兼容旧名「企微总管会话」）。
     pub fn resolve_orchestrator_project_id(
         &self,
         bot: &BotProfile,
@@ -582,7 +582,7 @@ impl Orchestrator {
         crate::resolve_antigravity_project_id(
             &settings.antigravity_project_id,
             &candidate_workspaces,
-            "企微总管会话",
+            haro_harness::antigravity::ORCHESTRATOR_PROJECT_NAME_CANDIDATES,
             override_dir.as_deref(),
         )
     }
@@ -1747,10 +1747,9 @@ impl Orchestrator {
             model: orch_model,
             reasoning_effort: orch_effort,
             project_id: self.resolve_orchestrator_project_id(bot, settings),
-            default_project: Some(haro_harness::DefaultProjectSpec {
-                name: haro_harness::antigravity::DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
-                root_dir: PathBuf::from(&orch_workspace),
-            }),
+            default_project: Some(haro_harness::antigravity::default_orchestrator_project_spec(
+                PathBuf::from(&orch_workspace),
+            )),
             tags: {
                 let mut tags = vec![
                     "wecom-orchestrator".into(),
@@ -4060,10 +4059,9 @@ impl Orchestrator {
             model: orch_model,
             reasoning_effort: orch_effort,
             project_id: self.resolve_orchestrator_project_id(bot, settings),
-            default_project: Some(haro_harness::DefaultProjectSpec {
-                name: haro_harness::antigravity::DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
-                root_dir: PathBuf::from(&orch_workspace),
-            }),
+            default_project: Some(haro_harness::antigravity::default_orchestrator_project_spec(
+                PathBuf::from(&orch_workspace),
+            )),
             tags: relay_tags,
             readonly_sandbox: true,
             turn_token: relay_turn_token,

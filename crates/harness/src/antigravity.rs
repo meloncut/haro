@@ -17,8 +17,40 @@ use haro_core::{
     sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption,
 };
 
-pub const DEFAULT_ORCHESTRATOR_PROJECT_NAME: &str = "企微总管会话";
-pub const DEFAULT_TASKS_PROJECT_NAME: &str = "企微任务会话";
+pub const DEFAULT_ORCHESTRATOR_PROJECT_NAME: &str = "哈罗中枢聊天会话";
+pub const DEFAULT_TASKS_PROJECT_NAME: &str = "哈罗中枢任务会话";
+pub const LEGACY_ORCHESTRATOR_PROJECT_NAMES: &[&str] = &["企微总管会话"];
+pub const LEGACY_TASKS_PROJECT_NAMES: &[&str] = &["企微任务会话"];
+pub const ORCHESTRATOR_PROJECT_NAME_CANDIDATES: &[&str] = &[
+    DEFAULT_ORCHESTRATOR_PROJECT_NAME,
+    "企微总管会话",
+];
+pub const TASKS_PROJECT_NAME_CANDIDATES: &[&str] = &[
+    DEFAULT_TASKS_PROJECT_NAME,
+    "企微任务会话",
+];
+
+pub fn default_orchestrator_project_spec(root_dir: PathBuf) -> DefaultProjectSpec {
+    DefaultProjectSpec {
+        name: DEFAULT_ORCHESTRATOR_PROJECT_NAME.to_string(),
+        legacy_names: LEGACY_ORCHESTRATOR_PROJECT_NAMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        root_dir,
+    }
+}
+
+pub fn default_tasks_project_spec(root_dir: PathBuf) -> DefaultProjectSpec {
+    DefaultProjectSpec {
+        name: DEFAULT_TASKS_PROJECT_NAME.to_string(),
+        legacy_names: LEGACY_TASKS_PROJECT_NAMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        root_dir,
+    }
+}
 
 const SCRUBBED_ANTIGRAVITY_ENV_KEYS: &[&str] = &[
     "ANTIGRAVITY_AGENT",
@@ -244,17 +276,21 @@ fn project_file_exists_in(projects_dir: &Path, project_id: &str) -> bool {
 fn match_project_from_values(
     entries: &[(String, &Value)],
     workspace: Option<&Path>,
-    project_name: Option<&str>,
+    project_names: &[&str],
     exclude_id: Option<&str>,
 ) -> Option<String> {
     let target_norm = workspace.map(normalize_path_for_prefix);
     let target_dir_name = target_norm
         .as_ref()
         .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()));
-    let explicit_name = project_name.map(str::trim).filter(|s| !s.is_empty());
+    let explicit_names: Vec<&str> = project_names
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let mut best_prefix: Option<(usize, usize, String)> = None;
-    let mut exact_name_matches: Vec<String> = Vec::new();
+    let mut exact_name_buckets: Vec<Vec<String>> = vec![Vec::new(); explicit_names.len()];
     let mut dir_name_fallbacks: Vec<String> = Vec::new();
 
     for (pid, val) in entries {
@@ -294,10 +330,12 @@ fn match_project_from_values(
         }
 
         let val_name = val.get("name").and_then(Value::as_str).map(str::trim);
-        if let Some(needle) = explicit_name
-            && val_name == Some(needle)
-        {
-            exact_name_matches.push(pid.clone());
+        if let Some(vname) = val_name {
+            for (idx, needle) in explicit_names.iter().enumerate() {
+                if vname == *needle {
+                    exact_name_buckets[idx].push(pid.clone());
+                }
+            }
         }
         if let Some(ref tname) = target_dir_name
             && val_name == Some(tname.as_str())
@@ -309,9 +347,11 @@ fn match_project_from_values(
     if let Some((_, _, pid)) = best_prefix {
         return Some(pid);
     }
-    if !exact_name_matches.is_empty() {
-        exact_name_matches.sort();
-        return exact_name_matches.into_iter().next();
+    for mut bucket in exact_name_buckets {
+        if !bucket.is_empty() {
+            bucket.sort();
+            return bucket.into_iter().next();
+        }
     }
     dir_name_fallbacks.sort();
     dir_name_fallbacks.into_iter().next()
@@ -349,16 +389,23 @@ pub fn resolve_project_id_for_path_in(projects_dir: &Path, workspace: &Path) -> 
         .iter()
         .map(|(id, v)| (id.clone(), v))
         .collect();
-    match_project_from_values(&refs, Some(workspace), None, None)
+    match_project_from_values(&refs, Some(workspace), &[], None)
 }
 
-/// 扫描指定 projects 目录，按项目名称精确匹配 Antigravity 项目 ID（作为路径未命中时的固定归属兜底）。
-pub fn resolve_project_id_by_name_in(projects_dir: &Path, project_name: &str) -> Option<String> {
-    let needle = project_name.trim();
-    if needle.is_empty() {
+/// 扫描指定 projects 目录，按候选项目名称优先级精确匹配 Antigravity 项目 ID（优先新名，平滑兼容旧名）。
+pub fn resolve_project_id_by_names_in(
+    projects_dir: &Path,
+    project_names: &[&str],
+) -> Option<String> {
+    let needles: Vec<&str> = project_names
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
         return None;
     }
-    let mut matches = Vec::new();
+    let mut buckets: Vec<Vec<String>> = vec![Vec::new(); needles.len()];
     for entry in std::fs::read_dir(projects_dir).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -370,20 +417,111 @@ pub fn resolve_project_id_by_name_in(projects_dir: &Path, project_name: &str) ->
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if val.get("name").and_then(Value::as_str).map(str::trim) == Some(needle)
-            && let Some(pid) = read_project_json_id(&path, &val)
-        {
-            matches.push(pid);
+        let Some(vname) = val.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let Some(pid) = read_project_json_id(&path, &val) else {
+            continue;
+        };
+        for (idx, needle) in needles.iter().enumerate() {
+            if vname == *needle {
+                buckets[idx].push(pid.clone());
+            }
         }
     }
-    matches.sort();
-    matches.into_iter().next()
+    for mut bucket in buckets {
+        if !bucket.is_empty() {
+            bucket.sort();
+            return bucket.into_iter().next();
+        }
+    }
+    None
+}
+
+/// 扫描指定 projects 目录，按项目名称精确匹配 Antigravity 项目 ID（作为路径未命中时的固定归属兜底）。
+pub fn resolve_project_id_by_name_in(projects_dir: &Path, project_name: &str) -> Option<String> {
+    resolve_project_id_by_names_in(projects_dir, &[project_name])
+}
+
+/// 若指定本机 Antigravity 项目文件当前显示名仍为历史旧名（如「企微总管会话」「企微任务会话」），
+/// 则在保持原项目 UUID 与全部字段（folderUri、权限、设置等）不变的前提下，原子更新其 `name` 字段为新名称。
+/// - 自定义项目名（不在 `legacy_names` 中）绝不被覆盖；
+/// - 若本机已存在另一个同名（`new_name`）项目，则跳过改名避免出现重名冲突；
+/// - 本机实测验证 Antigravity LS 无 UpdateProject RPC，但原子更新本地 JSON 后 LS `ReadProjects` 立即生效。
+pub fn sync_legacy_project_name_in(
+    projects_dir: &Path,
+    project_id: &str,
+    new_name: &str,
+    legacy_names: &[&str],
+) -> Result<bool> {
+    let pid = project_id.trim();
+    let target_name = new_name.trim();
+    if pid.is_empty()
+        || pid == "outside-of-project"
+        || !is_safe_project_id(pid)
+        || target_name.is_empty()
+        || legacy_names.is_empty()
+    {
+        return Ok(false);
+    }
+    let path = projects_dir.join(format!("{pid}.json"));
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let mut val: Value = serde_json::from_str(&raw)?;
+    let Some(obj) = val.as_object_mut() else {
+        return Ok(false);
+    };
+    let current_name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if current_name == target_name {
+        return Ok(false);
+    }
+    let is_legacy = legacy_names
+        .iter()
+        .map(|s| s.trim())
+        .any(|legacy| !legacy.is_empty() && legacy == current_name);
+    if !is_legacy {
+        return Ok(false);
+    }
+    if let Some(other_id) = resolve_project_id_by_name_in(projects_dir, target_name)
+        && other_id != pid
+    {
+        warn!(
+            project_id = %pid,
+            existing_target_id = %other_id,
+            old_name = %current_name,
+            new_name = %target_name,
+            "本机已存在同名目标 Antigravity 项目，跳过原地更名并继续平滑复用当前项目"
+        );
+        return Ok(false);
+    }
+    obj.insert("name".to_string(), Value::String(target_name.to_string()));
+    AntigravityHarness::write_project_file_atomic(projects_dir, pid, &val)?;
+    tracing::info!(
+        project_id = %pid,
+        old_name = %current_name,
+        new_name = %target_name,
+        "已将旧版 Antigravity 默认项目原地更名为新名称"
+    );
+    Ok(true)
 }
 
 /// 扫描 ~/.gemini/config/projects/*.json，按路径前缀匹配 Antigravity 项目 ID。
 pub fn resolve_project_id_for_path(workspace: &Path) -> Option<String> {
     let dir = default_projects_dir()?;
     resolve_project_id_for_path_in(&dir, workspace)
+}
+
+/// 扫描 ~/.gemini/config/projects/*.json，按候选项目名称优先级匹配 Antigravity 项目 ID。
+pub fn resolve_project_id_by_names(project_names: &[&str]) -> Option<String> {
+    let dir = default_projects_dir()?;
+    resolve_project_id_by_names_in(&dir, project_names)
 }
 
 /// 扫描 ~/.gemini/config/projects/*.json，按项目名称匹配 Antigravity 项目 ID。
@@ -1447,12 +1585,43 @@ impl AntigravityHarness {
                 Some((id.to_string(), p))
             })
             .collect();
-        match_project_from_values(
-            &entries,
-            Some(&spec.root_dir),
-            Some(&spec.name),
-            exclude_id,
-        )
+        let all_names = spec.all_names();
+        match_project_from_values(&entries, Some(&spec.root_dir), &all_names, exclude_id)
+    }
+
+    fn sync_legacy_project_name_unlocked(
+        projects_dir: &Path,
+        project_id: &str,
+        spec: &DefaultProjectSpec,
+    ) {
+        if spec.legacy_names.is_empty() {
+            return;
+        }
+        let legacy_refs: Vec<&str> = spec.legacy_names.iter().map(String::as_str).collect();
+        if let Err(e) =
+            sync_legacy_project_name_in(projects_dir, project_id, &spec.name, &legacy_refs)
+        {
+            warn!(
+                project_id = %project_id,
+                target_name = %spec.name,
+                error = %e,
+                "平滑更新旧版 Antigravity 项目显示名失败，将继续复用原项目"
+            );
+        }
+    }
+
+    async fn sync_legacy_project_name(&self, project_id: &str, spec: &DefaultProjectSpec) {
+        if spec.legacy_names.is_empty() {
+            return;
+        }
+        let Some(dir) = self.effective_projects_dir() else {
+            return;
+        };
+        if !dir.is_dir() {
+            return;
+        }
+        let _guard = self.project_ensure_lock.lock().await;
+        Self::sync_legacy_project_name_unlocked(&dir, project_id, spec);
     }
 
     async fn project_exists_locally(&self, project_id: &str) -> Option<bool> {
@@ -1514,6 +1683,8 @@ impl AntigravityHarness {
             None
         };
 
+        let all_names = spec.all_names();
+
         // 1. 先检查本地 projects/*.json（若 LS 在线且支持 ListProjects，则同时校验 LS 已收录）
         if let Some(dir) = self.effective_projects_dir()
             && dir.is_dir()
@@ -1521,7 +1692,7 @@ impl AntigravityHarness {
             let disk_match = resolve_project_id_for_path_in(&dir, &spec.root_dir)
                 .filter(|id| exclude_id != Some(id.as_str()))
                 .or_else(|| {
-                    resolve_project_id_by_name_in(&dir, name)
+                    resolve_project_id_by_names_in(&dir, &all_names)
                         .filter(|id| exclude_id != Some(id.as_str()))
                 });
             if let Some(pid) = disk_match {
@@ -1530,6 +1701,7 @@ impl AntigravityHarness {
                     .map(|ids| ids.contains(&pid))
                     .unwrap_or(true);
                 if known_to_ls {
+                    Self::sync_legacy_project_name_unlocked(&dir, &pid, spec);
                     return Some(pid);
                 }
             }
@@ -1539,6 +1711,11 @@ impl AntigravityHarness {
         if self.ls_credentials().is_some()
             && let Some(pid) = self.find_live_project_id(spec, exclude_id).await
         {
+            if let Some(dir) = self.effective_projects_dir()
+                && dir.is_dir()
+            {
+                Self::sync_legacy_project_name_unlocked(&dir, &pid, spec);
+            }
             return Some(pid);
         }
 
@@ -1850,6 +2027,8 @@ impl AntigravityHarness {
             }
             if project_id.is_none() {
                 project_id = self.ensure_default_project(spec, None).await;
+            } else if let Some(ref pid) = project_id {
+                self.sync_legacy_project_name(pid, spec).await;
             }
         }
 
@@ -1890,13 +2069,13 @@ impl AntigravityHarness {
                 Err(err) if is_project_not_found_error(&err) && project_id.is_some() => {
                     let bad_id = project_id.clone();
                     let recovery_spec = req.default_project.clone().unwrap_or_else(|| {
-                        let name = match req.role {
-                            TurnRole::Orchestrator => DEFAULT_ORCHESTRATOR_PROJECT_NAME,
-                            TurnRole::Worker => DEFAULT_TASKS_PROJECT_NAME,
-                        };
-                        DefaultProjectSpec {
-                            name: name.to_string(),
-                            root_dir: req.workspace_path.clone(),
+                        match req.role {
+                            TurnRole::Orchestrator => {
+                                default_orchestrator_project_spec(req.workspace_path.clone())
+                            }
+                            TurnRole::Worker => {
+                                default_tasks_project_spec(req.workspace_path.clone())
+                            }
                         }
                     });
                     warn!(
@@ -2640,6 +2819,15 @@ impl Harness for AntigravityHarness {
                     bail!("对话服务暂时异常，已为你保留原有上下文，请稍后再试");
                 }
                 SessionCheck::Exists => {
+                    if let (Some(pid), Some(spec)) = (
+                        req.project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
+                        req.default_project.as_ref(),
+                    ) {
+                        self.sync_legacy_project_name(pid, spec).await;
+                    }
                     let (step, tracker) = self.latest_step_index_and_tail(&cid).await;
                     match self.send_followup(&cid, &req.prompt, &model).await {
                         Ok(()) => (cid, step, tracker),
@@ -3598,7 +3786,7 @@ mod tests {
         write_project(
             &projects_dir,
             "proj-tasks",
-            "企微任务会话",
+            DEFAULT_TASKS_PROJECT_NAME,
             &[tasks_canon.to_str().unwrap()],
         );
         write_project(&projects_dir, "proj-name-only", "my-named-ws", &[]);
@@ -3624,7 +3812,11 @@ mod tests {
             Some("proj-name-only")
         );
         assert_eq!(
-            resolve_project_id_by_name_in(&projects_dir, "企微任务会话").as_deref(),
+            resolve_project_id_by_name_in(&projects_dir, DEFAULT_TASKS_PROJECT_NAME).as_deref(),
+            Some("proj-tasks")
+        );
+        assert_eq!(
+            resolve_project_id_by_names_in(&projects_dir, TASKS_PROJECT_NAME_CANDIDATES).as_deref(),
             Some("proj-tasks")
         );
 
@@ -5158,7 +5350,7 @@ mod tests {
             None,
         );
 
-        // 场景 1：本地无项目 -> 私聊总管窗口自动创建「企微总管会话」并绑定
+        // 场景 1：本地无项目 -> 私聊总管窗口自动创建「哈罗中枢聊天会话」并绑定
         let orch_req = TurnRequest {
             existing_session_id: None,
             title: "[哈罗] 私聊 · 主人".into(),
@@ -5169,10 +5361,7 @@ mod tests {
             model: Some("flash".into()),
             reasoning_effort: None,
             project_id: None,
-            default_project: Some(DefaultProjectSpec {
-                name: DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
-                root_dir: orch_dir.clone(),
-            }),
+            default_project: Some(default_orchestrator_project_spec(orch_dir.clone())),
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -5188,14 +5377,14 @@ mod tests {
             .to_string();
         assert_eq!(
             st.projects.lock().unwrap()[0]["name"].as_str(),
-            Some(DEFAULT_ORCHESTRATOR_PROJECT_NAME)
+            Some("哈罗中枢聊天会话")
         );
         assert_eq!(
             st.create_conv_calls.lock().unwrap()[0]["projectId"].as_str(),
             Some(orch_proj_id.as_str())
         );
 
-        // 场景 2：再次发起总管会话，幂等复用已建好的「企微总管会话」，不重复建项目
+        // 场景 2：再次发起总管会话，幂等复用已建好的「哈罗中枢聊天会话」，不重复建项目
         let _cid2 = harness.create_conversation(&orch_req, "flash").await.unwrap();
         assert_eq!(st.create_proj_calls.lock().unwrap().len(), 1);
         assert_eq!(
@@ -5203,7 +5392,7 @@ mod tests {
             Some(orch_proj_id.as_str())
         );
 
-        // 场景 3：迁移过来的失效 tasks_project_id -> 自动识别本机不存在，创建「企微任务会话」且不报 not_found
+        // 场景 3：迁移过来的失效 tasks_project_id -> 自动识别本机不存在，创建「哈罗中枢任务会话」且不报 not_found
         let task_req = TurnRequest {
             existing_session_id: None,
             title: "[企微任务 #273] 测试".into(),
@@ -5214,10 +5403,7 @@ mod tests {
             model: Some("pro".into()),
             reasoning_effort: None,
             project_id: Some("stale-mac-project-id-0000".into()),
-            default_project: Some(DefaultProjectSpec {
-                name: DEFAULT_TASKS_PROJECT_NAME.into(),
-                root_dir: tasks_dir.clone(),
-            }),
+            default_project: Some(default_tasks_project_spec(tasks_dir.clone())),
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -5233,7 +5419,7 @@ mod tests {
             .to_string();
         assert_eq!(
             st.projects.lock().unwrap()[1]["name"].as_str(),
-            Some(DEFAULT_TASKS_PROJECT_NAME)
+            Some("哈罗中枢任务会话")
         );
         assert_eq!(
             st.create_conv_calls.lock().unwrap()[2]["projectId"].as_str(),
@@ -5260,13 +5446,7 @@ mod tests {
             None,
         );
         let offline_id = offline_harness
-            .ensure_default_project(
-                &DefaultProjectSpec {
-                    name: DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
-                    root_dir: orch_dir.clone(),
-                },
-                None,
-            )
+            .ensure_default_project(&default_orchestrator_project_spec(orch_dir.clone()), None)
             .await
             .expect("offline fallback should write project json");
         assert!(project_file_exists_in(&offline_projects, &offline_id));
@@ -5274,6 +5454,277 @@ mod tests {
             resolve_project_id_for_path_in(&offline_projects, &orch_dir).as_deref(),
             Some(offline_id.as_str())
         );
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn legacy_projects_are_reused_and_safely_renamed_without_duplicates() {
+        let tmp = make_temp_dir("legacy-project-rename");
+        let projects_dir = tmp.join("projects");
+        let orch_dir = tmp.join("conversations/orchestrator");
+        let tasks_dir = tmp.join("tasks");
+        let custom_dir = tmp.join("custom-tasks");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        std::fs::create_dir_all(&orch_dir).unwrap();
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        let legacy_tasks_id = "8f32775d-cb6a-4237-a3b0-49e9b824a21b";
+        let legacy_orch_id = "7be9cacd-3593-4029-9f9a-47fadc6fc148";
+        let custom_proj_id = "11111111-2222-4333-8444-555555555555";
+
+        // 1. 写入旧版「企微任务会话」（带扩展字段，验证原地改名不丢任何字段）
+        std::fs::write(
+            projects_dir.join(format!("{legacy_tasks_id}.json")),
+            serde_json::to_string_pretty(&json!({
+                "id": legacy_tasks_id,
+                "name": "企微任务会话",
+                "projectResources": {
+                    "resources": [{ "folderUri": format_folder_uri(&tasks_dir) }]
+                },
+                "permissionGrants": { "v2Migrated": true },
+                "settings": { "keepMe": 42 },
+                "isWorkspaceOnly": false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 2. 写入旧版「企微总管会话」（绑定旧路径，验证即使工作区改路径也能按旧名平滑复用并原地更名）
+        std::fs::write(
+            projects_dir.join(format!("{legacy_orch_id}.json")),
+            serde_json::to_string_pretty(&json!({
+                "id": legacy_orch_id,
+                "name": "企微总管会话",
+                "projectResources": {
+                    "resources": [{ "folderUri": format_folder_uri(&tmp.join("old-orch-path")) }]
+                },
+                "permissionGrants": { "v2Migrated": true },
+                "settings": {},
+                "isWorkspaceOnly": false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 3. 写入用户自定义项目名（绝不可被改名）
+        std::fs::write(
+            projects_dir.join(format!("{custom_proj_id}.json")),
+            serde_json::to_string_pretty(&json!({
+                "id": custom_proj_id,
+                "name": "我的自建任务项目",
+                "projectResources": {
+                    "resources": [{ "folderUri": format_folder_uri(&custom_dir) }]
+                },
+                "permissionGrants": { "v2Migrated": true },
+                "settings": {},
+                "isWorkspaceOnly": false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        #[derive(Clone)]
+        struct DiskBackedLs {
+            projects_dir: PathBuf,
+            create_proj_calls: Arc<Mutex<Vec<Value>>>,
+            create_conv_calls: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let st = DiskBackedLs {
+            projects_dir: projects_dir.clone(),
+            create_proj_calls: Arc::new(Mutex::new(Vec::new())),
+            create_conv_calls: Arc::new(Mutex::new(Vec::new())),
+        };
+
+        let router = Router::new()
+            .route(
+                "/exa.language_server_pb.LanguageServerService/ListProjects",
+                post(|State(s): State<DiskBackedLs>, Json(_): Json<Value>| async move {
+                    let mut ids: Vec<String> = std::fs::read_dir(&s.projects_dir)
+                        .unwrap()
+                        .flatten()
+                        .filter_map(|e| {
+                            let p = e.path();
+                            if p.extension().and_then(|x| x.to_str()) == Some("json") {
+                                p.file_stem().map(|x| x.to_string_lossy().to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    ids.push("outside-of-project".into());
+                    (StatusCode::OK, Json(json!({ "projectIds": ids })))
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/ReadProjects",
+                post(|State(s): State<DiskBackedLs>, Json(body): Json<Value>| async move {
+                    let wanted: HashSet<String> = body["ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    let mut found = Vec::new();
+                    for id in wanted {
+                        let p = s.projects_dir.join(format!("{id}.json"));
+                        if let Ok(raw) = std::fs::read_to_string(&p)
+                            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                        {
+                            found.push(val);
+                        }
+                    }
+                    (StatusCode::OK, Json(json!({ "projects": found })))
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/CreateProject",
+                post(|State(s): State<DiskBackedLs>, Json(body): Json<Value>| async move {
+                    s.create_proj_calls.lock().unwrap().push(body);
+                    (StatusCode::OK, Json(json!({})))
+                }),
+            )
+            .route(
+                "/product.v1.ConversationService/CreateConversation",
+                post(|State(s): State<DiskBackedLs>, Json(body): Json<Value>| async move {
+                    s.create_conv_calls.lock().unwrap().push(body);
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "conversation": { "id": uuid::Uuid::new_v4().to_string() } })),
+                    )
+                }),
+            )
+            .with_state(st.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let harness = AntigravityHarness::with_test_config(
+            tmp.clone(),
+            Some(projects_dir.clone()),
+            Some((addr, "csrf-legacy".into())),
+            None,
+            None,
+        );
+
+        // 场景 A：已有旧版「企微任务会话」（按目录命中）-> 复用原 UUID、不新建项目、原地改名为「哈罗中枢任务会话」且保留原字段
+        let task_req = TurnRequest {
+            existing_session_id: None,
+            title: "[企微任务 #278] 改名测试".into(),
+            prompt: "执行".into(),
+            new_session_prompt: None,
+            role: TurnRole::Worker,
+            workspace_path: tasks_dir.join("T-20261227-demo"),
+            model: Some("pro".into()),
+            reasoning_effort: None,
+            project_id: Some(legacy_tasks_id.into()),
+            default_project: Some(default_tasks_project_spec(tasks_dir.clone())),
+            tags: vec![],
+            readonly_sandbox: false,
+            turn_token: None,
+            hard_timeout_sec: None,
+            idle_timeout_sec: Some(60),
+        };
+        let _ = harness.create_conversation(&task_req, "pro").await.unwrap();
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 0);
+        assert_eq!(
+            st.create_conv_calls.lock().unwrap()[0]["projectId"].as_str(),
+            Some(legacy_tasks_id)
+        );
+        let updated_tasks_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(projects_dir.join(format!("{legacy_tasks_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated_tasks_json["name"].as_str(), Some("哈罗中枢任务会话"));
+        assert_eq!(updated_tasks_json["settings"]["keepMe"].as_i64(), Some(42));
+        assert_eq!(
+            updated_tasks_json["projectResources"]["resources"][0]["folderUri"].as_str(),
+            Some(format_folder_uri(&tasks_dir).as_str())
+        );
+
+        // 场景 B：已有旧版「企微总管会话」（路径未命中、project_id 留空）-> 按旧名兜底复用原 UUID、不新建项目、原地改名为「哈罗中枢聊天会话」
+        let orch_req = TurnRequest {
+            existing_session_id: None,
+            title: "[哈罗] 私聊 · 主人".into(),
+            prompt: "你好".into(),
+            new_session_prompt: None,
+            role: TurnRole::Orchestrator,
+            workspace_path: orch_dir.clone(),
+            model: Some("flash".into()),
+            reasoning_effort: None,
+            project_id: None,
+            default_project: Some(default_orchestrator_project_spec(orch_dir.clone())),
+            tags: vec![],
+            readonly_sandbox: false,
+            turn_token: None,
+            hard_timeout_sec: Some(5),
+            idle_timeout_sec: None,
+        };
+        let _ = harness.create_conversation(&orch_req, "flash").await.unwrap();
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 0);
+        assert_eq!(
+            st.create_conv_calls.lock().unwrap()[1]["projectId"].as_str(),
+            Some(legacy_orch_id)
+        );
+        let updated_orch_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(projects_dir.join(format!("{legacy_orch_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated_orch_json["name"].as_str(), Some("哈罗中枢聊天会话"));
+
+        // 场景 C：用户自定义项目名 -> 复用原 UUID 且绝不改写自定义名称
+        let custom_req = TurnRequest {
+            existing_session_id: None,
+            title: "自定义项目任务".into(),
+            prompt: "执行".into(),
+            new_session_prompt: None,
+            role: TurnRole::Worker,
+            workspace_path: custom_dir.clone(),
+            model: Some("pro".into()),
+            reasoning_effort: None,
+            project_id: Some(custom_proj_id.into()),
+            default_project: Some(default_tasks_project_spec(custom_dir.clone())),
+            tags: vec![],
+            readonly_sandbox: false,
+            turn_token: None,
+            hard_timeout_sec: None,
+            idle_timeout_sec: Some(60),
+        };
+        let _ = harness.create_conversation(&custom_req, "pro").await.unwrap();
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 0);
+        let custom_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(projects_dir.join(format!("{custom_proj_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(custom_json["name"].as_str(), Some("我的自建任务项目"));
+
+        // 场景 D：同时存在新名项目和旧名项目时，按名称查找优先命中新名，且不会把旧项目改名成重名冲突
+        let dup_legacy_id = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+        write_project(&projects_dir, dup_legacy_id, "企微任务会话", &[]);
+        assert_eq!(
+            resolve_project_id_by_names_in(&projects_dir, TASKS_PROJECT_NAME_CANDIDATES).as_deref(),
+            Some(legacy_tasks_id)
+        );
+        let renamed = sync_legacy_project_name_in(
+            &projects_dir,
+            dup_legacy_id,
+            DEFAULT_TASKS_PROJECT_NAME,
+            LEGACY_TASKS_PROJECT_NAMES,
+        )
+        .unwrap();
+        assert!(!renamed, "已有同名新项目时不得制造重名项目");
+        let dup_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(projects_dir.join(format!("{dup_legacy_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dup_json["name"].as_str(), Some("企微任务会话"));
 
         srv.abort();
         let _ = std::fs::remove_dir_all(tmp);

@@ -256,7 +256,7 @@ impl WorkerPool {
     }
 
     /// 计算后台任务会话在 Antigravity 中应归属的项目 ID（与实际干活目录 `task.workspace_path` 拆开）。
-    /// 优先使用 `settings.tasks_project_id`；留空时按 `tasks_workspace_root` 或固定项目名匹配「企微任务会话」项目。
+    /// 优先使用 `settings.tasks_project_id`；留空时按 `tasks_workspace_root` 或固定项目名匹配「哈罗中枢任务会话」（兼容旧名「企微任务会话」）。
     pub fn resolve_worker_project_id(&self, task: &Task, settings: &AppSettings) -> Option<String> {
         let override_dir = self.antigravity_projects_dir.lock().unwrap().clone();
         let candidate_workspaces = self
@@ -266,7 +266,7 @@ impl WorkerPool {
         crate::resolve_antigravity_project_id(
             &settings.tasks_project_id,
             &candidate_workspaces,
-            "企微任务会话",
+            haro_harness::antigravity::TASKS_PROJECT_NAME_CANDIDATES,
             override_dir.as_deref(),
         )
     }
@@ -1483,12 +1483,9 @@ impl WorkerPool {
                 model: worker_model,
                 reasoning_effort: worker_effort,
                 project_id: self.resolve_worker_project_id(&task, settings),
-                default_project: self.resolve_worker_tasks_root(&task, settings).map(|root_dir| {
-                    haro_harness::DefaultProjectSpec {
-                        name: haro_harness::antigravity::DEFAULT_TASKS_PROJECT_NAME.into(),
-                        root_dir,
-                    }
-                }),
+                default_project: self
+                    .resolve_worker_tasks_root(&task, settings)
+                    .map(haro_harness::antigravity::default_tasks_project_spec),
                 tags: vec!["wecom-worker".into(), task.task_id.clone()],
                 readonly_sandbox,
                 turn_token: None,
