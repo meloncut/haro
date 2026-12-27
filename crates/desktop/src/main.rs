@@ -35,6 +35,126 @@ fn is_trusted_desktop_window_url(url: &tauri::Url) -> bool {
     )
 }
 
+/// 严格校验允许交由系统默认浏览器打开的外部超链接：
+/// 仅放行 `http://` 与 `https://`，拒绝内嵌账号密码、控制字符与非法协议（如 `file://` / `javascript:` / `data:`）。
+fn validate_external_http_url(raw: &str) -> Result<tauri::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("外部链接不能为空".into());
+    }
+    if trimmed.len() > 8192 {
+        return Err("外部链接长度超出安全上限".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '\\'))
+    {
+        return Err("外部链接包含非法字符".into());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "外部链接格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("出于安全策略，仅允许使用系统浏览器打开 http:// 或 https:// 链接".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("出于安全策略，拒绝打开包含内嵌账号密码的链接".into());
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return Err("外部链接缺少有效主机名".into());
+    }
+    Ok(parsed)
+}
+
+/// 判断 WebView 导航 URL 是否应被拦截并转交系统默认浏览器（保留 Haro 自身窗口与当前本地端口路由）。
+fn should_open_navigation_externally(url: &tauri::Url, active_port: u16) -> bool {
+    if validate_external_http_url(url.as_str()).is_err() {
+        return false;
+    }
+    if matches!(url.host_str(), Some("tauri.localhost")) {
+        return false;
+    }
+    let is_loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if is_loopback && url.scheme() == "http" && url.port_or_known_default() == Some(active_port) {
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn launch_browser_url(url: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    let op: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(url)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("调用 Windows 系统默认浏览器失败（code={rc}）"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launch_browser_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("调用 macOS 系统默认浏览器失败：{e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn launch_browser_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("调用系统默认浏览器失败：{e}"))
+}
+
+fn open_url_in_system_browser(raw: &str) -> Result<(), String> {
+    let parsed = validate_external_http_url(raw)?;
+    launch_browser_url(parsed.as_str())
+}
+
+#[tauri::command]
+fn open_external_url(window: tauri::Window, url: String) -> Result<(), String> {
+    let win_url = window
+        .get_webview_window("main")
+        .ok_or("窗口不可用")?
+        .url()
+        .map_err(|e| e.to_string())?;
+    if !is_trusted_desktop_window_url(&win_url) {
+        return Err("仅限主人桌面窗口调用外部浏览器".into());
+    }
+    open_url_in_system_browser(&url)
+}
+
 #[tauri::command]
 fn api_access_token(
     state: tauri::State<'_, AppState>,
@@ -196,7 +316,25 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(state.clone())
-        .invoke_handler(tauri::generate_handler![api_base_url, api_access_token])
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("external-link-guard")
+                .on_navigation(|_webview, url| {
+                    let active_port = ACTIVE_PORT.load(Ordering::Relaxed);
+                    if should_open_navigation_externally(url, active_port) {
+                        if let Err(err) = open_url_in_system_browser(url.as_str()) {
+                            tracing::warn!(url = %url, error = %err, "拦截外部跳转并唤起系统默认浏览器失败");
+                        }
+                        return false;
+                    }
+                    is_trusted_desktop_window_url(url)
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            api_base_url,
+            api_access_token,
+            open_external_url
+        ])
         .setup(move |app| {
             // 在取得有效的 AppHandle 之后再拉起后台服务线程，确保异常退出时必能关闭桌面外壳
             let app_handle_for_bg = app.handle().clone();
@@ -373,6 +511,65 @@ mod tests {
         ] {
             let parsed = tauri::Url::parse(bad).unwrap();
             assert!(!is_trusted_desktop_window_url(&parsed), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn external_url_validator_enforces_http_https_whitelist_and_navigation_boundary() {
+        // 合法 http/https 外链放行
+        for ok in [
+            "https://github.com/example/repo?tab=readme&x=1#top",
+            "http://example.com/docs",
+            "http://127.0.0.1:18766/dashboard",
+        ] {
+            assert!(
+                validate_external_http_url(ok).is_ok(),
+                "valid external URL should pass: {ok}"
+            );
+        }
+
+        // 危险协议、内嵌凭证与控制字符一律拦截
+        for bad in [
+            "",
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://example.com/a.zip",
+            "tauri://localhost/index.html",
+            "https://user:pass@example.com/secret",
+            "https://example.com/a\ncmd",
+            "https://example.com/a\\b",
+        ] {
+            assert!(
+                validate_external_http_url(bad).is_err(),
+                "unsafe URL must be rejected: {bad}"
+            );
+        }
+
+        // 导航边界：Haro 自身窗口/端口不拦截，外部链接和其他本地端口交由系统浏览器打开
+        for internal in [
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "http://127.0.0.1:8787/",
+            "http://localhost:8787/api/messages/image?msg_uid=1",
+        ] {
+            let parsed = tauri::Url::parse(internal).unwrap();
+            assert!(
+                !should_open_navigation_externally(&parsed, 8787),
+                "internal route must stay in app: {internal}"
+            );
+        }
+        for external in [
+            "https://www.kookapp.cn/",
+            "https://github.com/",
+            "http://127.0.0.1:18766/",
+            "http://localhost:3000/preview",
+        ] {
+            let parsed = tauri::Url::parse(external).unwrap();
+            assert!(
+                should_open_navigation_externally(&parsed, 8787),
+                "external route must open in system browser: {external}"
+            );
         }
     }
 }

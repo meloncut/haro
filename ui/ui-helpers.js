@@ -2048,6 +2048,310 @@
     return note.indexOf("继续执行") !== -1 || note.indexOf("自动续跑") !== -1 || note.indexOf("接续原会话") !== -1;
   }
 
+  /**
+   * 从机器人草稿中安全移除指定渠道，同步刷新旧版顶层兼容字段并保持 `channels_initialized = true`，防止已删渠道复活。
+   * @param {Object} bot
+   * @param {string} channelId
+   * @returns {{ removed: Object|null, remainingCount: number, nextActiveChannelId: string }}
+   */
+  function removeChannelFromBotDraft(bot, channelId) {
+    if (!bot || !Array.isArray(bot.channels)) {
+      return { removed: null, remainingCount: 0, nextActiveChannelId: "" };
+    }
+    const targetId = String(channelId || "").trim();
+    const idx = bot.channels.findIndex(function (c) {
+      return c && String(c.id || "").trim() === targetId;
+    });
+    if (idx < 0) {
+      const fallbackNext = bot.channels[0] ? String(bot.channels[0].id || "") : "";
+      return { removed: null, remainingCount: bot.channels.length, nextActiveChannelId: fallbackNext };
+    }
+    const removed = bot.channels.splice(idx, 1)[0] || null;
+    bot.channels_initialized = true;
+
+    const channels = bot.channels;
+    const primary = channels.find(function (c) { return c && c.channel === "wecom" && c.enabled; })
+      || channels.find(function (c) { return c && c.enabled; })
+      || channels.find(function (c) { return c && c.channel === "wecom"; })
+      || channels[0]
+      || null;
+    if (primary) {
+      bot.channel = primary.channel || "wecom";
+      bot.enabled = Boolean(primary.enabled);
+      bot.app_id = String(primary.app_id || "").trim();
+      bot.secret = String(primary.secret || "");
+    } else {
+      bot.enabled = true;
+      bot.app_id = "";
+      bot.secret = "";
+    }
+
+    const groups = Array.isArray(bot.permission_groups) ? bot.permission_groups : [];
+    const superIds = {};
+    groups.forEach(function (g) {
+      if (g && g.is_super_admin) {
+        superIds[g.id] = true;
+      }
+    });
+    const derivedOwners = [];
+    const seen = {};
+    channels.forEach(function (ch) {
+      (ch && ch.window_configs ? ch.window_configs : []).forEach(function (wc) {
+        if (wc && wc.session_key && wc.session_key.indexOf("dm:") === 0 && wc.permission_group_id && superIds[wc.permission_group_id]) {
+          const uid = wc.session_key.slice(3).trim();
+          if (uid && !seen[uid]) {
+            seen[uid] = true;
+            derivedOwners.push(uid);
+          }
+        }
+      });
+    });
+    bot.owner_user_ids = derivedOwners;
+
+    const nextChannel = channels[Math.min(idx, channels.length - 1)] || channels[0] || null;
+    return {
+      removed: removed,
+      remainingCount: channels.length,
+      nextActiveChannelId: nextChannel ? String(nextChannel.id || "") : ""
+    };
+  }
+
+  function isTrustedKookMediaUrl(rawUrl) {
+    const clean = String(rawUrl || "").trim();
+    if (!clean || clean.indexOf("https://") !== 0) {
+      return false;
+    }
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) {
+        return false;
+      }
+      const host = String(parsed.hostname || "").toLowerCase();
+      return (
+        host === "kookapp.cn"
+        || host.endsWith(".kookapp.cn")
+        || host === "kaiheila.cn"
+        || host.endsWith(".kaiheila.cn")
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function cleanLegacyKookKMarkdown(raw) {
+    return String(raw || "")
+      .replace(/\(met\)all\(met\)/gi, "@全体成员")
+      .replace(/\(met\)here\(met\)/gi, "@在线成员")
+      .replace(/\(met\)([^()]+)\(met\)/g, "@$1")
+      .replace(/\(chn\)([^()]+)\(chn\)/g, "#频道$1")
+      .replace(/\(rol\)([^()]+)\(rol\)/g, "@角色$1")
+      .replace(/\(emj\)([^()]+)\(emj\)(?:\[[^\]]*\])?/g, "[$1]")
+      .replace(/\(font\)([\s\S]*?)\(font\)(?:\[[^\]]*\])?/g, "$1")
+      .replace(/\(spl\)([\s\S]*?)\(spl\)/g, "$1")
+      .replace(/\(ins\)([\s\S]*?)\(ins\)/g, "$1")
+      .trim();
+  }
+
+  /**
+   * 轻量只读解析升级前落库的原始 KOOK CardMessage JSON（不修改数据库），提取可读文本与可信 KOOK CDN 图片链接。
+   * @param {string=} rawContent
+   * @returns {{ isLegacyCard: boolean, text: string, images: Array<{ src: string, alt: string }>, previewText: string }|null}
+   */
+  function parseLegacyKookCardContent(rawContent) {
+    const trimmed = String(rawContent || "").trim();
+    if (!trimmed || (trimmed[0] !== "[" && trimmed[0] !== "{")) {
+      return null;
+    }
+    if (trimmed.indexOf("\"modules\"") === -1 || trimmed.indexOf("\"type\"") === -1) {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (_) {
+      return null;
+    }
+    const cards = Array.isArray(parsed) ? parsed : [parsed];
+    const hasCard = cards.some(function (c) {
+      return c && typeof c === "object" && c.type === "card" && Array.isArray(c.modules);
+    });
+    if (!hasCard) {
+      return null;
+    }
+
+    const texts = [];
+    const images = [];
+    const pushImg = function (src, fallback, alt) {
+      const picked = isTrustedKookMediaUrl(src)
+        ? String(src).trim()
+        : (isTrustedKookMediaUrl(fallback) ? String(fallback).trim() : "");
+      if (picked) {
+        images.push({ src: picked, alt: String(alt || "").trim() });
+      }
+    };
+    const visitNode = function (node) {
+      if (!node) {
+        return;
+      }
+      if (typeof node === "string") {
+        const cleaned = cleanLegacyKookKMarkdown(node);
+        if (cleaned) {
+          texts.push(cleaned);
+        }
+        return;
+      }
+      if (typeof node !== "object") {
+        return;
+      }
+      const kind = String(node.type || "");
+      if (kind === "image") {
+        pushImg(node.src, node.fallbackUrl || node.fallback_url, node.alt || node.title);
+      } else if (kind === "button") {
+        const btnTexts = [];
+        if (node.text) {
+          const prevLen = texts.length;
+          visitNode(node.text);
+          while (texts.length > prevLen) {
+            btnTexts.push(texts.pop());
+          }
+          btnTexts.reverse();
+        }
+        const label = btnTexts.join(" ").trim();
+        const url = node.click === "link" && typeof node.value === "string" ? node.value.trim() : "";
+        if (label && url) {
+          texts.push("[" + label + "](" + url + ")");
+        } else if (url) {
+          texts.push(url);
+        } else if (label) {
+          texts.push(label);
+        }
+      } else if (kind === "paragraph" && Array.isArray(node.fields)) {
+        node.fields.forEach(visitNode);
+      } else if (typeof node.content === "string") {
+        const cleaned = cleanLegacyKookKMarkdown(node.content);
+        if (cleaned) {
+          texts.push(cleaned);
+        }
+      }
+      if (Array.isArray(node.elements)) {
+        node.elements.forEach(visitNode);
+      }
+    };
+    const visitModule = function (mod) {
+      if (!mod || typeof mod !== "object") {
+        return;
+      }
+      const kind = String(mod.type || "");
+      if (kind === "divider") {
+        return;
+      }
+      if (kind === "header" || kind === "section") {
+        if (mod.text) {
+          visitNode(mod.text);
+        }
+        if (mod.accessory && (mod.accessory.type === "image" || mod.accessory.type === "button")) {
+          visitNode(mod.accessory);
+        }
+      } else if (kind === "container" || kind === "image-group" || kind === "context" || kind === "action-group") {
+        if (Array.isArray(mod.elements)) {
+          mod.elements.forEach(visitNode);
+        }
+      } else if (kind === "image") {
+        visitNode(mod);
+      } else if (kind === "file" || kind === "audio" || kind === "video") {
+        const label = kind === "audio" ? "语音" : (kind === "video" ? "视频" : "文件");
+        const title = String(mod.title || mod.name || "").trim();
+        const src = String(mod.src || mod.url || "").trim();
+        if (title && src) {
+          texts.push("【" + label + "】" + title + " (" + src + ")");
+        } else if (title) {
+          texts.push("【" + label + "】" + title);
+        } else if (src) {
+          texts.push("【" + label + "】" + src);
+        }
+      } else {
+        if (mod.text) {
+          visitNode(mod.text);
+        }
+        if (Array.isArray(mod.elements)) {
+          mod.elements.forEach(visitNode);
+        }
+      }
+    };
+
+    cards.forEach(function (card) {
+      if (card && typeof card === "object" && Array.isArray(card.modules)) {
+        card.modules.forEach(visitModule);
+      }
+    });
+
+    const text = texts.join("\n").trim();
+    const previewText = text
+      ? (images.length > 0 ? "[图文] " + text.replace(/\s+/g, " ") : text.replace(/\s+/g, " "))
+      : (images.length > 0 ? "[图片]" : "【历史 KOOK 卡片消息】");
+    return {
+      isLegacyCard: true,
+      text: text,
+      images: images,
+      previewText: previewText
+    };
+  }
+
+  /**
+   * 判定页面中点击的链接是否属于应交由系统默认浏览器打开的外部 http(s) 链接，同时拦截危险协议。
+   * 内部同源路由、页内锚点与下载链接保持原行为不受影响。
+   * @param {string=} rawHref
+   * @param {string=} currentOrigin
+   * @returns {{ isExternal: boolean, blocked: boolean, safeUrl: string|null }}
+   */
+  function classifyExternalBrowserLink(rawHref, currentOrigin) {
+    const trimmed = String(rawHref || "").trim();
+    if (!trimmed || trimmed[0] === "#") {
+      return { isExternal: false, blocked: false, safeUrl: null };
+    }
+    if (/[\u0000-\u001F\u007F<>\\]/.test(trimmed)) {
+      return { isExternal: false, blocked: true, safeUrl: null };
+    }
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.indexOf("javascript:") === 0
+      || lower.indexOf("data:") === 0
+      || lower.indexOf("vbscript:") === 0
+      || lower.indexOf("file:") === 0
+    ) {
+      return { isExternal: false, blocked: true, safeUrl: null };
+    }
+
+    const baseOrigin = String(currentOrigin || "").trim() || "http://127.0.0.1:8787";
+    let parsed;
+    try {
+      parsed = new URL(trimmed, baseOrigin);
+    } catch (_) {
+      return { isExternal: false, blocked: false, safeUrl: null };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      const explicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+      return { isExternal: false, blocked: explicitScheme && parsed.protocol !== "mailto:", safeUrl: null };
+    }
+    if (parsed.username || parsed.password) {
+      return { isExternal: false, blocked: true, safeUrl: null };
+    }
+    let curOriginNorm = "";
+    try {
+      curOriginNorm = new URL(baseOrigin).origin;
+    } catch (_) {
+      curOriginNorm = baseOrigin;
+    }
+    if (parsed.origin === curOriginNorm) {
+      return { isExternal: false, blocked: false, safeUrl: null };
+    }
+    return {
+      isExternal: true,
+      blocked: false,
+      safeUrl: parsed.href
+    };
+  }
+
   return {
     THEME_COLOR_PRESETS: THEME_COLOR_PRESETS,
     ONBOARDING_SKIPPED_STORAGE_KEY: ONBOARDING_SKIPPED_STORAGE_KEY,
@@ -2093,6 +2397,9 @@
     createDefaultPermissionGroups: createDefaultPermissionGroups,
     normalizeCustomPermissionRules: normalizeCustomPermissionRules,
     normalizeBotChannelsAndPermissions: normalizeBotChannelsAndPermissions,
+    removeChannelFromBotDraft: removeChannelFromBotDraft,
+    parseLegacyKookCardContent: parseLegacyKookCardContent,
+    classifyExternalBrowserLink: classifyExternalBrowserLink,
     summarizePermissionGroup: summarizePermissionGroup,
     countPermissionGroupReferences: countPermissionGroupReferences,
     computeBotDraftSignature: computeBotDraftSignature,

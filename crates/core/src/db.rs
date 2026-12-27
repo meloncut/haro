@@ -304,6 +304,15 @@ impl Store {
                 PRIMARY KEY (task_id, session_key, round)
             );
 
+            CREATE TABLE IF NOT EXISTS completion_deliveries (
+                task_id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                round INTEGER NOT NULL,
+                msg_uid TEXT NOT NULL,
+                delivered_at INTEGER NOT NULL,
+                PRIMARY KEY (task_id, session_key, round)
+            );
+
             CREATE TABLE IF NOT EXISTS bulletin_board (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source_session TEXT NOT NULL,
@@ -3957,7 +3966,12 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT p.task_id,p.session_key,p.round,p.status,p.summary,p.steps,p.elapsed_ms
              FROM pending_completions p JOIN tasks t USING(task_id)
-             WHERE t.archived=0 ORDER BY p.rowid",
+             WHERE t.archived=0
+               AND NOT EXISTS(
+                   SELECT 1 FROM completion_deliveries d
+                   WHERE d.task_id=p.task_id AND d.session_key=p.session_key AND d.round=p.round
+               )
+             ORDER BY p.rowid",
         )?;
         let mut rows = stmt.query([])?;
         let mut tasks = Vec::new();
@@ -3980,14 +3994,82 @@ impl Store {
 
     pub fn completion_pending(&self, id: &str, sk: &str, round: i64) -> bool {
         self.conn.lock().unwrap().query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_completions WHERE task_id=?1 AND session_key=?2 AND round=?3)
-             OR EXISTS(SELECT 1 FROM task_subscriptions WHERE task_id=?1 AND session_key=?2
-                       AND ?3=0 AND completion_round=0 AND notified=0)",
+            "SELECT NOT EXISTS(
+                 SELECT 1 FROM completion_deliveries WHERE task_id=?1 AND session_key=?2 AND round=?3
+             ) AND (
+                 EXISTS(SELECT 1 FROM pending_completions WHERE task_id=?1 AND session_key=?2 AND round=?3)
+                 OR EXISTS(SELECT 1 FROM task_subscriptions WHERE task_id=?1 AND session_key=?2
+                           AND ?3=0 AND completion_round=0 AND notified=0)
+             )",
             params![id, sk, round], |r| r.get(0),
         ).unwrap_or(false)
     }
 
+    pub fn is_completion_delivered(&self, task_id: &str, session_key: &str, round: i64) -> bool {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM completion_deliveries WHERE task_id=?1 AND session_key=?2 AND round=?3)",
+                params![task_id, session_key, round],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// 检查同一任务在同一窗口的近期（`window_ms` 内）是否已成功外发过完全相同正文的结单汇报，防止重启续跑或回调抖动连发两条相同汇报。
+    pub fn has_recent_identical_completion(
+        &self,
+        task_id: &str,
+        session_key: &str,
+        content: &str,
+        window_ms: i64,
+    ) -> bool {
+        let normalized = content.trim();
+        if normalized.is_empty() || window_ms <= 0 {
+            return false;
+        }
+        let cutoff = now_ms().saturating_sub(window_ms);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = match conn.prepare(
+            "SELECT m.content
+             FROM completion_deliveries d
+             JOIN messages m ON m.msg_uid = d.msg_uid
+             WHERE d.task_id = ?1
+               AND d.session_key = ?2
+               AND d.delivered_at >= ?3
+             ORDER BY d.delivered_at DESC
+             LIMIT 5",
+        ) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let rows = stmt
+            .query_map(params![task_id, session_key, cutoff], |r| r.get::<_, String>(0))
+            .ok();
+        let Some(rows) = rows else {
+            return false;
+        };
+        for row in rows.flatten() {
+            if row.trim() == normalized {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn mark_subscription_notified(&self, task_id: &str, session_key: &str, round: i64) {
+        self.mark_subscription_notified_with_uid(task_id, session_key, round, "");
+    }
+
+    pub fn mark_subscription_notified_with_uid(
+        &self,
+        task_id: &str,
+        session_key: &str,
+        round: i64,
+        msg_uid: &str,
+    ) {
+        let ts = now_ms();
         let conn = self.conn.lock().unwrap();
         let result = (|| -> rusqlite::Result<()> {
             let tx = conn.unchecked_transaction()?;
@@ -3998,6 +4080,11 @@ impl Store {
             tx.execute(
                 "UPDATE task_subscriptions SET notified=1 WHERE task_id=?1 AND session_key=?2 AND completion_round=?3",
                 params![task_id, session_key, round],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO completion_deliveries (task_id, session_key, round, msg_uid, delivered_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![task_id, session_key, round, msg_uid, ts],
             )?;
             tx.commit()
         })();

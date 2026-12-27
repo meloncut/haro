@@ -1242,6 +1242,7 @@
     const channels = Array.isArray(botDraft.channels) ? botDraft.channels : [];
     const groups = Array.isArray(botDraft.permission_groups) ? botDraft.permission_groups : [];
     const primary = channels.find(function (c) { return c.channel === "wecom" && c.enabled; })
+      || channels.find(function (c) { return c.enabled; })
       || channels.find(function (c) { return c.channel === "wecom"; })
       || channels[0];
     if (primary) {
@@ -3693,6 +3694,63 @@
     renderBotChannelsTab();
     renderBotPermissionsTab();
     updateBotDirtyBadge();
+  }
+
+  /**
+   * 弹出二次确认框并删除指定接入渠道；若机器人已存在，确认后立即保存生效并断开旧连接，避免重启复活。
+   * @param {number} idx
+   */
+  function confirmDeleteBotChannel(idx) {
+    if (!botDraft || !Array.isArray(botDraft.channels)) {
+      return;
+    }
+    const target = botDraft.channels[idx];
+    if (!target) {
+      return;
+    }
+    const chLabel = target.name || channelName(target.channel);
+    const kindLabel = channelName(target.channel);
+    const winCount = Array.isArray(target.window_configs) ? target.window_configs.length : 0;
+    const isLastChannel = botDraft.channels.length <= 1;
+    const isPersistedBot = Boolean(String(botDraft.id || "").trim());
+    const descParts = [
+      "将彻底移除「" + chLabel + "」（" + kindLabel + "）及其本地保存的连接凭证" + (winCount > 0 ? "与 " + winCount + " 条窗口配置" : "") + "，并立即停止该渠道的长连接/重连。"
+    ];
+    if (isLastChannel) {
+      descParts.push("移除后该机器人将转为「纯本地直聊机器人」，不再连接外部平台，随时可重新新增渠道。");
+    } else {
+      descParts.push("同机器人保留的其他渠道（如 KOOK / Telegram）不受影响，会继续正常工作。");
+    }
+
+    openConfirmDialog({
+      title: "删除渠道「" + chLabel + "」？",
+      desc: descParts.join(" "),
+      okText: isPersistedBot ? "确认删除并保存" : "确认删除",
+      danger: true,
+      onConfirm: function () {
+        if (!botDraft || !Array.isArray(botDraft.channels)) {
+          return;
+        }
+        const cacheKey = String(botDraft.id || "") + ":" + String(target.id || "");
+        delete channelWindowsCache[cacheKey];
+        delete telegramInlineFeedback[cacheKey];
+        const res = window.HaroUiHelpers.removeChannelFromBotDraft(botDraft, target.id);
+        activeChannelId = res.nextActiveChannelId;
+        closeChannelCredModal();
+        renderBotChannelsTab();
+        renderBotPermissionsTab();
+        updateBotDirtyBadge();
+        if (isPersistedBot) {
+          saveCurrentBot();
+        } else {
+          showToast(
+            res.remainingCount === 0
+              ? "已移除最后一个外部渠道，保存后将转为纯本地直聊机器人"
+              : ("已移除渠道「" + chLabel + "」（点击右上角「保存」生效）")
+          );
+        }
+      }
+    });
   }
 
   /**
@@ -9188,14 +9246,19 @@
     const hasRenderableInboundImage = inboundImages.some(function (item) {
       return Boolean(item && item.path && !item.error && m.msg_uid);
     });
-    const isPurePlaceholderText = hasRenderableInboundImage && rawContent.trim() === "【图片】";
+    const legacyKookCard = inboundImages.length === 0 && m.msg_type !== "image"
+      ? window.HaroUiHelpers.parseLegacyKookCardContent(rawContent)
+      : null;
+    const effectiveText = legacyKookCard ? legacyKookCard.text : rawContent;
+    const isPurePlaceholderText = (hasRenderableInboundImage && effectiveText.trim() === "【图片】")
+      || (legacyKookCard && legacyKookCard.images.length > 0 && !effectiveText.trim());
 
-    if (rawContent.trim() && !isPurePlaceholderText) {
-      const charCount = window.HaroMarkdown.estimateReadableCharCount(rawContent);
+    if (effectiveText.trim() && !isPurePlaceholderText) {
+      const charCount = window.HaroMarkdown.estimateReadableCharCount(effectiveText);
       bubble.setAttribute("data-char-count", String(charCount));
       const bodyWrap = document.createElement("div");
       bodyWrap.className = "msg-bubble-body";
-      bodyWrap.appendChild(window.HaroMarkdown.renderSafeMarkdown(rawContent, {
+      bodyWrap.appendChild(window.HaroMarkdown.renderSafeMarkdown(effectiveText, {
         wrapperClass: "msg-bubble-md haro-md",
         preserveLineBreaks: true,
         highlightTerms: highlightTerms || [],
@@ -9203,6 +9266,11 @@
         document: document
       }));
       bubble.appendChild(bodyWrap);
+    } else if (legacyKookCard && legacyKookCard.images.length === 0) {
+      const note = document.createElement("div");
+      note.className = "msg-image-caption";
+      note.textContent = "【历史 KOOK 卡片消息】";
+      bubble.appendChild(note);
     } else if (!rawContent.trim() && m.msg_type !== "image" && inboundImages.length === 0) {
       bubble.textContent = rawContent;
     }
@@ -9250,11 +9318,44 @@
         }
       });
       bubble.appendChild(gallery);
+    } else if (legacyKookCard && legacyKookCard.images.length > 0) {
+      const gallery = document.createElement("div");
+      gallery.className = "msg-image-list";
+      legacyKookCard.images.forEach(function (item, index) {
+        const label = item.alt || ("历史 KOOK 图片 " + (index + 1));
+        const itemWrap = document.createElement("div");
+        itemWrap.className = "msg-image-item";
+        const thumb = document.createElement("img");
+        thumb.className = "msg-image-thumb";
+        thumb.alt = label;
+        thumb.loading = "lazy";
+        thumb.referrerPolicy = "no-referrer";
+        thumb.src = item.src;
+        thumb.addEventListener("click", function () {
+          openImageLightbox(item.src, label);
+        });
+        thumb.addEventListener("error", function () {
+          if (thumb.parentNode) {
+            const fallback = document.createElement("div");
+            fallback.className = "msg-image-caption";
+            fallback.textContent = label + " · 原图链接已过期或不可用";
+            thumb.parentNode.replaceChild(fallback, thumb);
+          }
+        });
+        itemWrap.appendChild(thumb);
+        gallery.appendChild(itemWrap);
+      });
+      bubble.appendChild(gallery);
     } else if (m.msg_type === "image" && m.msg_uid) {
+      const gallery = document.createElement("div");
+      gallery.className = "msg-image-list";
+      const itemWrap = document.createElement("div");
+      itemWrap.className = "msg-image-item";
       const imgUrl = apiBase + "/api/messages/image?msg_uid=" + encodeURIComponent(m.msg_uid);
+      const label = (m.media_meta && m.media_meta.file_name) || "图片预览";
       const thumb = document.createElement("img");
       thumb.className = "msg-image-thumb";
-      thumb.alt = (m.media_meta && m.media_meta.file_name) || "图片预览";
+      thumb.alt = label;
       thumb.loading = "lazy";
       thumb.src = imgUrl;
       thumb.addEventListener("click", function () {
@@ -9262,10 +9363,15 @@
       });
       thumb.addEventListener("error", function () {
         if (thumb.parentNode) {
-          thumb.parentNode.removeChild(thumb);
+          const fallback = document.createElement("div");
+          fallback.className = "msg-image-caption";
+          fallback.textContent = label + " · 本地图片不可用";
+          thumb.parentNode.replaceChild(fallback, thumb);
         }
       });
-      bubble.appendChild(thumb);
+      itemWrap.appendChild(thumb);
+      gallery.appendChild(itemWrap);
+      bubble.appendChild(gallery);
     }
 
     col.appendChild(metaLine);
@@ -9286,7 +9392,9 @@
   }
 
   function buildSearchSnippet(content, terms) {
-    const clean = (content || "").replace(/\s+/g, " ").trim();
+    const legacyCard = window.HaroUiHelpers.parseLegacyKookCardContent(content);
+    const source = legacyCard ? legacyCard.previewText : (content || "");
+    const clean = source.replace(/\s+/g, " ").trim();
     if (clean.length <= 160) {
       return clean;
     }
@@ -9554,11 +9662,14 @@
     const target = items.find(function (s) {
       return s.session_key === msg.session_key;
     });
+    const legacyCardPreview = msg.msg_type !== "image"
+      ? window.HaroUiHelpers.parseLegacyKookCardContent(msg.content)
+      : null;
     const preview = msg.msg_type === "image"
       ? ("[图片]" + (msg.content && msg.content.trim() && msg.content.trim() !== "【图片】" ? (" " + msg.content.trim().slice(0, 60)) : ""))
       : msg.msg_type === "mixed"
         ? ("[图文] " + String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 68))
-        : String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 72);
+        : (legacyCardPreview ? legacyCardPreview.previewText.slice(0, 72) : String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 72));
     if (target) {
       target.last_message_preview = preview;
       target.last_message_at = msg.created_at;
@@ -10653,6 +10764,42 @@
       });
     }
 
+    // 全局拦截桌面端外部 http(s) 超链接，交由操作系统默认浏览器打开；内部路由、锚点与下载链接保持原行为
+    document.addEventListener("click", function (ev) {
+      if (!ev || ev.defaultPrevented || ev.button !== 0) {
+        return;
+      }
+      const targetEl = ev.target && typeof ev.target.closest === "function"
+        ? ev.target.closest("a[href]")
+        : null;
+      if (!targetEl || targetEl.hasAttribute("download")) {
+        return;
+      }
+      const rawHref = targetEl.getAttribute("href");
+      const helpers = window.HaroUiHelpers;
+      if (!helpers || typeof helpers.classifyExternalBrowserLink !== "function") {
+        return;
+      }
+      const classified = helpers.classifyExternalBrowserLink(rawHref, window.location.origin);
+      if (classified.blocked) {
+        ev.preventDefault();
+        showToast("已拦截不安全协议链接");
+        return;
+      }
+      if (!classified.isExternal || !classified.safeUrl) {
+        return;
+      }
+      if (isTauriDesktopRuntime()) {
+        ev.preventDefault();
+        window.__TAURI__.core
+          .invoke("open_external_url", { url: classified.safeUrl })
+          .catch(function (err) {
+            const msg = (err && err.message) ? err.message : String(err || "无法打开系统浏览器");
+            showToast("打开外部链接失败：" + msg);
+          });
+      }
+    });
+
     // Tab 2：接入渠道事件绑定
     if (el("btn-edit-channel-cred")) {
       el("btn-edit-channel-cred").addEventListener("click", function () {
@@ -10661,6 +10808,17 @@
         }
         const idx = botDraft.channels.findIndex(function (c) { return c.id === activeChannelId; });
         openChannelCredModal(idx >= 0 ? idx : 0);
+      });
+    }
+    if (el("btn-delete-channel")) {
+      el("btn-delete-channel").addEventListener("click", function () {
+        if (!botDraft || !Array.isArray(botDraft.channels)) {
+          return;
+        }
+        const idx = botDraft.channels.findIndex(function (c) { return c.id === activeChannelId; });
+        if (idx >= 0) {
+          confirmDeleteBotChannel(idx);
+        }
       });
     }
     if (el("ch-panel-enabled")) {
@@ -11119,7 +11277,6 @@
           return;
         }
         const idx = channelModalState.editIndex;
-        const target = botDraft.channels[idx];
         openFloatingMenu(el("btn-ch-modal-more"), {
           role: "menu",
           alignRight: true,
@@ -11129,19 +11286,7 @@
               label: "删除该渠道",
               danger: true,
               onSelect: function () {
-                botDraft.channels.splice(idx, 1);
-                botDraft.channels_initialized = true;
-                activeChannelId = botDraft.channels[0] ? botDraft.channels[0].id : "";
-                syncLegacyBotFieldsFromChannels();
-                closeChannelCredModal();
-                renderBotChannelsTab();
-                renderBotPermissionsTab();
-                updateBotDirtyBadge();
-                showToast(
-                  botDraft.channels.length === 0
-                    ? "已移除最后一个外部渠道，保存后将转为纯本地直聊机器人"
-                    : ("已移除渠道「" + (target ? target.name : "") + "」（点击右上角「保存」生效）")
-                );
+                confirmDeleteBotChannel(idx);
               }
             }
           ]

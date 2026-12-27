@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify, Semaphore};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -72,6 +73,7 @@ pub struct WeComChannel {
     active_streams: Arc<Mutex<HashMap<String, ActiveStream>>>,
     upload_locks: UploadLockMap,
     upload_semaphore: Arc<Semaphore>,
+    task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Default for WeComChannel {
@@ -97,6 +99,7 @@ impl WeComChannel {
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             upload_locks: Arc::new(Mutex::new(HashMap::new())),
             upload_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_UPLOADS)),
+            task: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -491,6 +494,7 @@ impl ChannelAdapter for WeComChannel {
     }
 
     async fn start_bot(&self, bot: BotProfile, on_inbound: InboundCallback) -> Result<()> {
+        self.stop().await;
         if !bot.enabled || bot.app_id.trim().is_empty() || bot.secret.trim().is_empty() {
             return Ok(());
         }
@@ -509,10 +513,14 @@ impl ChannelAdapter for WeComChannel {
         let bot_name = bot.name.clone();
         let bot_profile_id = bot.id.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let mut backoff_sec = 2u64;
             while running.load(Ordering::SeqCst) {
-                match tokio_tungstenite::connect_async(&ws_url).await {
+                let connect_res = tokio::select! {
+                    _ = stop_signal.notified() => break,
+                    res = tokio_tungstenite::connect_async(&ws_url) => res,
+                };
+                match connect_res {
                     Ok((ws_stream, _)) => {
                         info!("机器人 [{}] 已建立企业微信 WebSocket 连接", bot_name);
                         backoff_sec = 2;
@@ -609,7 +617,9 @@ impl ChannelAdapter for WeComChannel {
                 }
                 backoff_sec = (backoff_sec * 2).min(30);
             }
+            online.store(false, Ordering::SeqCst);
         });
+        *self.task.lock().unwrap() = Some(handle);
 
         Ok(())
     }
@@ -618,9 +628,15 @@ impl ChannelAdapter for WeComChannel {
         self.running.store(false, Ordering::SeqCst);
         self.online.store(false, Ordering::SeqCst);
         self.stop_signal.notify_waiters();
+        let handle = self.task.lock().unwrap().take();
+        if let Some(h) = handle {
+            h.abort();
+            let _ = h.await;
+        }
         *self.outbound_tx.lock().unwrap() = None;
         self.pending_acks.lock().unwrap().clear();
         self.active_streams.lock().unwrap().clear();
+        self.pending_req_ids.lock().unwrap().clear();
     }
 
     async fn start_stream(&self, session_key: &str, initial_text: &str) -> bool {

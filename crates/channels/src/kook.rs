@@ -161,7 +161,162 @@ pub fn parse_kook_target_id(raw: &str) -> Result<String> {
     Ok(id.to_string())
 }
 
-/// 按 KOOK 单条最大字符长度安全分段，优先按换行切分，绝不在多字节字符中间截断。
+/// 将标准 GFM Markdown 表格转换为 KOOK KMarkdown 易读的分组列表（自动跳过代码块内部，避免破坏示例代码）。
+pub fn format_kook_outbound_markdown(text: &str) -> String {
+    if !text.contains('|') {
+        return text.to_string();
+    }
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut in_fence = false;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") {
+            in_fence = !in_fence;
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+        if !in_fence
+            && i + 1 < lines.len()
+            && is_markdown_table_header_row(line)
+            && is_markdown_table_separator_row(lines[i + 1])
+        {
+            let headers = split_markdown_table_cells(line);
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            let mut j = i + 2;
+            while j < lines.len() {
+                let candidate = lines[j];
+                if candidate.trim().is_empty()
+                    || candidate.trim_start().starts_with("```")
+                    || !candidate.contains('|')
+                {
+                    break;
+                }
+                rows.push(split_markdown_table_cells(candidate));
+                j += 1;
+            }
+            if !headers.is_empty() && !rows.is_empty() {
+                for row in rows {
+                    let first_val = row.first().map(|s| s.trim()).unwrap_or("");
+                    let first_hdr = headers.first().map(|s| s.trim()).unwrap_or("");
+                    if headers.len() == 2 {
+                        let second_val = row.get(1).map(|s| s.trim()).unwrap_or("");
+                        if !first_val.is_empty() {
+                            out.push(format!("• **{}**：{}", first_val, second_val));
+                        } else if !second_val.is_empty() {
+                            out.push(format!("• {}", second_val));
+                        }
+                    } else {
+                        let title = if !first_val.is_empty() {
+                            format!("• **{}**", first_val)
+                        } else if !first_hdr.is_empty() {
+                            format!("• **{}**", first_hdr)
+                        } else {
+                            "• 项目".to_string()
+                        };
+                        out.push(title);
+                        let col_count = headers.len().max(row.len());
+                        for col in 1..col_count {
+                            let h = headers.get(col).map(|s| s.trim()).unwrap_or("");
+                            let v = row.get(col).map(|s| s.trim()).unwrap_or("");
+                            if v.is_empty() {
+                                continue;
+                            }
+                            if !h.is_empty() {
+                                out.push(format!("  - {}：{}", h, v));
+                            } else {
+                                out.push(format!("  - {}", v));
+                            }
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        out.push(line.to_string());
+        i += 1;
+    }
+
+    out.join("\n")
+}
+
+fn is_markdown_table_header_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.contains('|') {
+        return false;
+    }
+    let cells = split_markdown_table_cells(trimmed);
+    cells.len() >= 2 && cells.iter().any(|c| !c.trim().is_empty())
+}
+
+fn is_markdown_table_separator_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.contains('|') || !trimmed.contains('-') {
+        return false;
+    }
+    let cells = split_markdown_table_cells(trimmed);
+    if cells.len() < 2 {
+        return false;
+    }
+    cells.iter().all(|c| {
+        let cell = c.trim();
+        let core = cell.trim_start_matches(':').trim_end_matches(':');
+        !core.is_empty() && core.bytes().all(|b| b == b'-')
+    })
+}
+
+fn split_markdown_table_cells(line: &str) -> Vec<String> {
+    let mut trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('|') {
+        trimmed = rest;
+    }
+    if let Some(rest) = trimmed.strip_suffix('|')
+        && !rest.ends_with('\\')
+    {
+        trimmed = rest;
+    }
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            current.push('|');
+        } else if ch == '|' {
+            cells.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    cells.push(current.trim().to_string());
+    cells
+}
+
+/// 追踪文本片段结束时的未闭合代码围栏语言（如 `Some("rust")` 或 `Some("")`）。
+fn trailing_open_code_fence(chunk: &str) -> Option<String> {
+    let mut open_lang: Option<String> = None;
+    for line in chunk.split('\n') {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if open_lang.is_some() {
+                open_lang = None;
+            } else {
+                let lang = rest.trim().split_whitespace().next().unwrap_or("");
+                open_lang = Some(lang.to_string());
+            }
+        }
+    }
+    open_lang
+}
+
+/// 按 KOOK 单条最大字符长度安全分段，优先按换行切分，绝不在多字节字符中间截断，并自动闭合/续接跨段代码围栏。
 pub fn split_kook_message(text: &str, max_chars: usize) -> Vec<String> {
     let limit = max_chars.max(32);
     if text.trim().is_empty() {
@@ -172,29 +327,42 @@ pub fn split_kook_message(text: &str, max_chars: usize) -> Vec<String> {
     }
 
     let mut chunks = Vec::new();
-    let mut remaining = text;
-    while !remaining.is_empty() {
+    let mut remaining = text.to_string();
+    while !remaining.trim().is_empty() {
         if remaining.chars().count() <= limit {
-            chunks.push(remaining.to_string());
+            chunks.push(remaining);
             break;
         }
+        // 为可能补上的代码围栏闭合行 "\n```" 预留 4 字符安全余量
+        let soft_limit = limit.saturating_sub(4).max(16);
         let mut split_byte = remaining.len();
         let mut last_newline_byte = None;
         for (count, (idx, ch)) in remaining.char_indices().enumerate() {
-            if count >= limit {
+            if count >= soft_limit {
                 split_byte = idx;
                 break;
             }
-            if ch == '\n' && count >= limit / 2 {
+            if ch == '\n' && count >= soft_limit / 2 {
                 last_newline_byte = Some(idx + ch.len_utf8());
             }
         }
         let cut = last_newline_byte.unwrap_or(split_byte);
-        let head = remaining[..cut].trim_end();
-        if !head.is_empty() {
-            chunks.push(head.to_string());
+        let mut head = remaining[..cut].trim_end().to_string();
+        let tail = remaining[cut..].trim_start_matches('\n').to_string();
+
+        if let Some(lang) = trailing_open_code_fence(&head)
+            && !tail.trim().is_empty()
+        {
+            head.push_str("\n```");
+            let reopen = format!("```{lang}\n");
+            remaining = format!("{reopen}{tail}");
+        } else {
+            remaining = tail;
         }
-        remaining = remaining[cut..].trim_start_matches('\n');
+
+        if !head.trim().is_empty() {
+            chunks.push(head);
+        }
     }
     chunks
 }
@@ -303,6 +471,260 @@ pub fn strip_kook_bot_mention(content: &str, bot_id: &str) -> String {
     content.replace(&tag, " ").trim().to_string()
 }
 
+/// 清洗 KOOK KMarkdown 专有语法标记，输出干净可读正文（保留代码块内部原样）。
+/// 支持：`(met)bot_id(met)` 剥离、`(met)all/here/uid(met)`、`(chn)cid(chn)`、`(rol)rid(rol)`、
+/// `(emj)name(emj)[id]`、`(spl)text(spl)`、`(ins)text(ins)`、`(font)text(font)[theme]`。
+pub fn clean_kook_kmarkdown(content: &str, bot_id: &str) -> String {
+    if content.trim().is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(fence_pos) = rest.find("```") {
+        let before = &rest[..fence_pos];
+        out.push_str(&clean_kook_kmarkdown_segment(before, bot_id));
+        let after_open = &rest[fence_pos + 3..];
+        if let Some(close_rel) = after_open.find("```") {
+            let block_end = fence_pos + 3 + close_rel + 3;
+            out.push_str(&rest[fence_pos..block_end]);
+            rest = &rest[block_end..];
+        } else {
+            out.push_str(&rest[fence_pos..]);
+            rest = "";
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        out.push_str(&clean_kook_kmarkdown_segment(rest, bot_id));
+    }
+    // 清理被剥离 @ 提及后残留的行首尾多余空格，但保留换行结构
+    let cleaned_lines: Vec<String> = out
+        .split('\n')
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    cleaned_lines.join("\n").trim().to_string()
+}
+
+fn clean_kook_kmarkdown_segment(segment: &str, bot_id: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    let mut rest = segment;
+    while let Some(tick_pos) = rest.find('`') {
+        let before = &rest[..tick_pos];
+        out.push_str(&clean_kook_kmarkdown_plain(before, bot_id));
+        let after_tick = &rest[tick_pos + 1..];
+        if let Some(close_rel) = after_tick.find('`') {
+            let end = tick_pos + 1 + close_rel + 1;
+            out.push_str(&rest[tick_pos..end]);
+            rest = &rest[end..];
+        } else {
+            out.push_str(&rest[tick_pos..]);
+            rest = "";
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        out.push_str(&clean_kook_kmarkdown_plain(rest, bot_id));
+    }
+    out
+}
+
+fn clean_kook_kmarkdown_plain(raw: &str, bot_id: &str) -> String {
+    let clean_bot = bot_id.trim();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let slice = &raw[i..];
+            if let Some((replacement, consumed)) = parse_kook_kmd_tag(slice, clean_bot) {
+                out.push_str(&replacement);
+                i += consumed;
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    // 压缩连续双空格（保留缩进和换行）
+    let mut collapsed = String::with_capacity(out.len());
+    let mut prev_space = false;
+    for ch in out.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+            collapsed.push(ch);
+        }
+    }
+    collapsed
+}
+
+fn parse_kook_kmd_tag(slice: &str, bot_id: &str) -> Option<(String, usize)> {
+    const TAGS: &[&str] = &["met", "chn", "rol", "emj", "spl", "ins", "font"];
+    for &tag in TAGS {
+        let marker = format!("({tag})");
+        if let Some(after_open) = slice.strip_prefix(&marker)
+            && let Some(close_rel) = after_open.find(&marker)
+        {
+            let inner = &after_open[..close_rel];
+            let mut consumed = marker.len() + close_rel + marker.len();
+            // (emj)name(emj)[id] 与 (font)text(font)[theme] 后紧跟可选的 [...]
+            if matches!(tag, "emj" | "font")
+                && let Some(after_close) = slice[consumed..].strip_prefix('[')
+                && let Some(bracket_end) = after_close.find(']')
+            {
+                consumed += 1 + bracket_end + 1;
+            }
+            let replacement = match tag {
+                "met" => {
+                    let target = inner.trim();
+                    if !bot_id.is_empty() && target == bot_id {
+                        " ".to_string()
+                    } else if target.eq_ignore_ascii_case("all") {
+                        "@全体成员".to_string()
+                    } else if target.eq_ignore_ascii_case("here") {
+                        "@在线成员".to_string()
+                    } else if target.is_empty() {
+                        String::new()
+                    } else {
+                        format!("@{target}")
+                    }
+                }
+                "chn" => {
+                    let cid = inner.trim();
+                    if cid.is_empty() {
+                        String::new()
+                    } else {
+                        format!("#频道{cid}")
+                    }
+                }
+                "rol" => {
+                    let rid = inner.trim();
+                    if rid.is_empty() {
+                        String::new()
+                    } else {
+                        format!("@角色{rid}")
+                    }
+                }
+                "emj" => {
+                    let name = inner.trim();
+                    if name.is_empty() {
+                        String::new()
+                    } else {
+                        format!("[{name}]")
+                    }
+                }
+                "spl" | "ins" | "font" => inner.to_string(),
+                _ => String::new(),
+            };
+            return Some((replacement, consumed));
+        }
+    }
+    None
+}
+
+fn format_human_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_kook_media_summary(
+    kind: &str,
+    name: Option<&str>,
+    size_bytes: Option<u64>,
+    url: Option<&str>,
+) -> Option<String> {
+    let label = match kind.to_ascii_lowercase().as_str() {
+        "audio" | "voice" => "语音",
+        "video" => "视频",
+        _ => "文件",
+    };
+    let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+    let clean_url = url.map(str::trim).filter(|s| !s.is_empty());
+    let size_part = size_bytes
+        .filter(|&n| n > 0)
+        .map(|n| format!("（{}）", format_human_file_size(n)))
+        .unwrap_or_default();
+    match (clean_name, clean_url) {
+        (Some(n), Some(u)) => Some(format!("【{label}】{n}{size_part} ({u})")),
+        (Some(n), None) => Some(format!("【{label}】{n}{size_part}")),
+        (None, Some(u)) => Some(format!("【{label}】{u}{size_part}")),
+        (None, None) => None,
+    }
+}
+
+fn extract_kook_attachments(
+    attachments: Option<&Value>,
+    fallback_kind: Option<&str>,
+    fallback_url: Option<&str>,
+    texts: &mut Vec<String>,
+    images: &mut Vec<IncomingImage>,
+    quoted: bool,
+) {
+    let mut found_non_image = false;
+    if let Some(att) = attachments {
+        let items: Vec<&Value> = match att {
+            Value::Array(arr) => arr.iter().collect(),
+            Value::Object(_) => vec![att],
+            _ => Vec::new(),
+        };
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let kind = obj
+                .get("type")
+                .and_then(Value::as_str)
+                .or(fallback_kind)
+                .unwrap_or("");
+            let url = obj
+                .get("url")
+                .or_else(|| obj.get("src"))
+                .and_then(Value::as_str)
+                .or(fallback_url);
+            if kind.eq_ignore_ascii_case("image") {
+                push_kook_image_url(images, url, None, quoted);
+            } else if matches!(
+                kind.to_ascii_lowercase().as_str(),
+                "file" | "video" | "audio" | "voice"
+            ) {
+                let name = obj
+                    .get("name")
+                    .or_else(|| obj.get("title"))
+                    .and_then(Value::as_str);
+                let size = obj.get("size").and_then(Value::as_u64);
+                if let Some(summary) = format_kook_media_summary(kind, name, size, url) {
+                    texts.push(if quoted {
+                        format!("【引用消息】{summary}")
+                    } else {
+                        summary
+                    });
+                    found_non_image = true;
+                }
+            }
+        }
+    }
+    if !found_non_image
+        && let Some(kind) = fallback_kind
+        && let Some(summary) = format_kook_media_summary(kind, None, None, fallback_url)
+    {
+        texts.push(if quoted {
+            format!("【引用消息】{summary}")
+        } else {
+            summary
+        });
+    }
+}
+
 fn push_kook_image_url(
     images: &mut Vec<IncomingImage>,
     raw_url: Option<&str>,
@@ -331,7 +753,7 @@ fn extract_kook_card_text_node(
 ) {
     let Some(obj) = node.as_object() else {
         if let Some(s) = node.as_str() {
-            let cleaned = strip_kook_bot_mention(s, bot_id);
+            let cleaned = clean_kook_kmarkdown(s, bot_id);
             if !cleaned.is_empty() {
                 texts.push(cleaned);
             }
@@ -350,6 +772,30 @@ fn extract_kook_card_text_node(
                 quoted,
             );
         }
+        "button" => {
+            let mut label_parts = Vec::new();
+            if let Some(t) = obj.get("text") {
+                extract_kook_card_text_node(t, bot_id, &mut label_parts, images, quoted);
+            }
+            let label = label_parts.join(" ").trim().to_string();
+            let click = obj.get("click").and_then(Value::as_str).unwrap_or("");
+            let value = obj
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if click == "link" {
+                if let (false, Some(url)) = (label.is_empty(), value) {
+                    texts.push(format!("[{label}]({url})"));
+                } else if let Some(url) = value {
+                    texts.push(url.to_string());
+                } else if !label.is_empty() {
+                    texts.push(label);
+                }
+            } else if !label.is_empty() {
+                texts.push(label);
+            }
+        }
         "paragraph" => {
             if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
                 for field in fields {
@@ -359,7 +805,7 @@ fn extract_kook_card_text_node(
         }
         "plain-text" | "kmarkdown" | "" => {
             if let Some(raw) = obj.get("content").and_then(Value::as_str) {
-                let cleaned = strip_kook_bot_mention(raw, bot_id);
+                let cleaned = clean_kook_kmarkdown(raw, bot_id);
                 if !cleaned.is_empty() {
                     texts.push(cleaned);
                 }
@@ -367,7 +813,7 @@ fn extract_kook_card_text_node(
         }
         _ => {
             if let Some(raw) = obj.get("content").and_then(Value::as_str) {
-                let cleaned = strip_kook_bot_mention(raw, bot_id);
+                let cleaned = clean_kook_kmarkdown(raw, bot_id);
                 if !cleaned.is_empty() {
                     texts.push(cleaned);
                 }
@@ -386,7 +832,6 @@ fn extract_kook_card_module(
     bot_id: &str,
     texts: &mut Vec<String>,
     images: &mut Vec<IncomingImage>,
-    fallback_summaries: &mut Vec<String>,
     quoted: bool,
 ) {
     let Some(obj) = module.as_object() else {
@@ -394,17 +839,19 @@ fn extract_kook_card_module(
     };
     let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
+        "divider" => {}
         "header" | "section" => {
             if let Some(text) = obj.get("text") {
                 extract_kook_card_text_node(text, bot_id, texts, images, quoted);
             }
-            if let Some(accessory) = obj.get("accessory")
-                && accessory.get("type").and_then(Value::as_str) == Some("image")
-            {
-                extract_kook_card_text_node(accessory, bot_id, texts, images, quoted);
+            if let Some(accessory) = obj.get("accessory") {
+                let acc_type = accessory.get("type").and_then(Value::as_str).unwrap_or("");
+                if acc_type == "image" || acc_type == "button" {
+                    extract_kook_card_text_node(accessory, bot_id, texts, images, quoted);
+                }
             }
         }
-        "container" | "image-group" | "context" => {
+        "container" | "image-group" | "context" | "action-group" => {
             if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
                 for el in elements {
                     extract_kook_card_text_node(el, bot_id, texts, images, quoted);
@@ -417,24 +864,29 @@ fn extract_kook_card_module(
         "file" | "audio" | "video" => {
             let title = obj
                 .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str);
             let src = obj
                 .get("src")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let label = match kind {
-                "audio" => "语音",
-                "video" => "视频",
-                _ => "文件",
-            };
-            match (title, src) {
-                (Some(t), Some(u)) => fallback_summaries.push(format!("【{label}】{t} ({u})")),
-                (Some(t), None) => fallback_summaries.push(format!("【{label}】{t}")),
-                (None, Some(u)) => fallback_summaries.push(format!("【{label}】{u}")),
-                (None, None) => {}
+                .or_else(|| obj.get("url"))
+                .and_then(Value::as_str);
+            let size = obj.get("size").and_then(Value::as_u64);
+            if let Some(summary) = format_kook_media_summary(kind, title, size, src) {
+                texts.push(summary);
+            }
+        }
+        "countdown" => {
+            if let Some(end_time) = obj.get("endTime").and_then(Value::as_i64) {
+                texts.push(format!("【倒计时】结束时间戳 {end_time}"));
+            } else {
+                texts.push("【倒计时】".into());
+            }
+        }
+        "invite" => {
+            if let Some(code) = obj.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                texts.push(format!("【邀请链接】{code}"));
+            } else {
+                texts.push("【邀请链接】".into());
             }
         }
         _ => {
@@ -450,7 +902,7 @@ fn extract_kook_card_module(
     }
 }
 
-/// 解析 KOOK CardMessage（`type=10`）中的文本与嵌套图片（兼容 `container` / `image-group` / `section.accessory` / `context` 与图文混排）。
+/// 解析 KOOK CardMessage（`type=10`）中的文本、链接按钮、媒体附件与嵌套图片，永不向前端或 AI 泄露原始卡片 JSON。
 pub fn parse_kook_card_message(
     raw_content: &str,
     bot_id: &str,
@@ -461,18 +913,17 @@ pub fn parse_kook_card_message(
         return (String::new(), Vec::new());
     }
     let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
-        return (strip_kook_bot_mention(trimmed, bot_id), Vec::new());
+        return (clean_kook_kmarkdown(trimmed, bot_id), Vec::new());
     };
 
     let cards: Vec<&Value> = match &parsed {
         Value::Array(arr) => arr.iter().collect(),
         Value::Object(_) => vec![&parsed],
-        _ => return (strip_kook_bot_mention(trimmed, bot_id), Vec::new()),
+        _ => return (clean_kook_kmarkdown(trimmed, bot_id), Vec::new()),
     };
 
     let mut texts = Vec::new();
     let mut images = Vec::new();
-    let mut fallback_summaries = Vec::new();
     let mut saw_card_structure = false;
 
     for card in cards {
@@ -482,31 +933,14 @@ pub fn parse_kook_card_message(
         if let Some(modules) = obj.get("modules").and_then(Value::as_array) {
             saw_card_structure = true;
             for module in modules {
-                extract_kook_card_module(
-                    module,
-                    bot_id,
-                    &mut texts,
-                    &mut images,
-                    &mut fallback_summaries,
-                    quoted,
-                );
+                extract_kook_card_module(module, bot_id, &mut texts, &mut images, quoted);
             }
         } else if obj.get("type").is_some() {
             saw_card_structure = true;
-            extract_kook_card_module(
-                card,
-                bot_id,
-                &mut texts,
-                &mut images,
-                &mut fallback_summaries,
-                quoted,
-            );
+            extract_kook_card_module(card, bot_id, &mut texts, &mut images, quoted);
         }
     }
 
-    if texts.is_empty() && !fallback_summaries.is_empty() {
-        texts.extend(fallback_summaries);
-    }
     if texts.is_empty() && !images.is_empty() {
         return ("【图片】".to_string(), images);
     }
@@ -514,43 +948,9 @@ pub fn parse_kook_card_message(
         return (texts.join("\n"), images);
     }
     if saw_card_structure {
-        return (trimmed.to_string(), images);
+        return ("【卡片消息】".to_string(), images);
     }
     (trimmed.to_string(), Vec::new())
-}
-
-fn extract_kook_attachment_images(
-    attachments: Option<&Value>,
-    images: &mut Vec<IncomingImage>,
-    quoted: bool,
-) {
-    let Some(att) = attachments else {
-        return;
-    };
-    let items: Vec<&Value> = match att {
-        Value::Array(arr) => arr.iter().collect(),
-        Value::Object(_) => vec![att],
-        _ => return,
-    };
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let is_image = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case("image"));
-        if is_image {
-            push_kook_image_url(
-                images,
-                obj.get("url")
-                    .or_else(|| obj.get("src"))
-                    .and_then(Value::as_str),
-                None,
-                quoted,
-            );
-        }
-    }
 }
 
 fn parse_kook_quote(
@@ -570,16 +970,46 @@ fn parse_kook_quote(
         .unwrap_or("");
     match q_type {
         1 | 9 => {
-            let cleaned = strip_kook_bot_mention(q_content, bot_id);
+            let cleaned = clean_kook_kmarkdown(q_content, bot_id);
             if !cleaned.is_empty() {
                 texts.push(format!("【引用消息】{cleaned}"));
             }
-            extract_kook_attachment_images(obj.get("attachments"), images, true);
+            extract_kook_attachments(obj.get("attachments"), None, None, texts, images, true);
         }
         2 => {
             if !q_content.is_empty() {
                 push_kook_image_url(images, Some(q_content), None, true);
             }
+        }
+        3 => {
+            extract_kook_attachments(
+                obj.get("attachments"),
+                Some("video"),
+                (!q_content.is_empty()).then_some(q_content),
+                texts,
+                images,
+                true,
+            );
+        }
+        4 => {
+            extract_kook_attachments(
+                obj.get("attachments"),
+                Some("file"),
+                (!q_content.is_empty()).then_some(q_content),
+                texts,
+                images,
+                true,
+            );
+        }
+        8 => {
+            extract_kook_attachments(
+                obj.get("attachments"),
+                Some("audio"),
+                (!q_content.is_empty()).then_some(q_content),
+                texts,
+                images,
+                true,
+            );
         }
         10 => {
             let (card_text, card_images) = parse_kook_card_message(q_content, bot_id, true);
@@ -624,11 +1054,18 @@ pub fn parse_kook_event(
     match data.msg_type {
         // 1=文字, 9=KMarkdown
         1 | 9 => {
-            let cleaned = strip_kook_bot_mention(raw_content, bot_id);
+            let cleaned = clean_kook_kmarkdown(raw_content, bot_id);
             if !cleaned.is_empty() {
                 texts.push(cleaned);
             }
-            extract_kook_attachment_images(data.extra.attachments.as_ref(), &mut images, false);
+            extract_kook_attachments(
+                data.extra.attachments.as_ref(),
+                None,
+                None,
+                &mut texts,
+                &mut images,
+                false,
+            );
         }
         // 2=图片（content 为 KOOK CDN 图片 URL）
         2 => {
@@ -636,7 +1073,40 @@ pub fn parse_kook_event(
                 push_kook_image_url(&mut images, Some(raw_content), None, false);
             }
         }
-        // 10=卡片消息：解析文本与嵌套图片（兼容单图、多图及图文混排）
+        // 3=视频
+        3 => {
+            extract_kook_attachments(
+                data.extra.attachments.as_ref(),
+                Some("video"),
+                (!raw_content.is_empty()).then_some(raw_content),
+                &mut texts,
+                &mut images,
+                false,
+            );
+        }
+        // 4=文件附件
+        4 => {
+            extract_kook_attachments(
+                data.extra.attachments.as_ref(),
+                Some("file"),
+                (!raw_content.is_empty()).then_some(raw_content),
+                &mut texts,
+                &mut images,
+                false,
+            );
+        }
+        // 8=语音/音频
+        8 => {
+            extract_kook_attachments(
+                data.extra.attachments.as_ref(),
+                Some("audio"),
+                (!raw_content.is_empty()).then_some(raw_content),
+                &mut texts,
+                &mut images,
+                false,
+            );
+        }
+        // 10=卡片消息：解析文本、链接、媒体附件与嵌套图片
         10 => {
             let (card_text, card_images) = parse_kook_card_message(raw_content, bot_id, false);
             if !card_text.is_empty() && !(card_text == "【图片】" && !texts.is_empty()) {
@@ -1140,7 +1610,14 @@ impl KookChannel {
         } else {
             filename.trim().to_string()
         };
-        let part = Part::bytes(bytes).file_name(clean_name);
+        let detected_mime = crate::detect_image_format(&bytes).map(|f| f.mime_type());
+        let part = match detected_mime {
+            Some(mime) => Part::bytes(bytes)
+                .file_name(clean_name)
+                .mime_str(mime)
+                .map_err(|e| anyhow!("设置 KOOK 图片 MIME 失败：{e}"))?,
+            None => Part::bytes(bytes).file_name(clean_name),
+        };
         let form = Form::new().part("file", part);
         let resp = creds
             .http
@@ -1229,12 +1706,15 @@ impl ChannelAdapter for KookChannel {
         let Some((chat_type, chat_id)) = parse_session_chat(session_key) else {
             return false;
         };
-        let preview = if initial_text.trim().is_empty() {
-            "思考中…"
+        let formatted = if initial_text.trim().is_empty() {
+            "思考中…".to_string()
         } else {
-            initial_text.trim()
+            format_kook_outbound_markdown(initial_text.trim())
         };
-        let truncated: String = preview.chars().take(MAX_KOOK_MESSAGE_CHARS).collect();
+        let truncated = split_kook_message(&formatted, MAX_KOOK_MESSAGE_CHARS)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "思考中…".to_string());
         match self.create_message(chat_type, &chat_id, 9, &truncated).await {
             Ok(msg_id) if !msg_id.is_empty() => {
                 self.streams.lock().unwrap().insert(
@@ -1253,10 +1733,13 @@ impl ChannelAdapter for KookChannel {
     }
 
     async fn update_stream(&self, session_key: &str, text: &str) -> bool {
-        let preview: String = text.trim().chars().take(MAX_KOOK_MESSAGE_CHARS).collect();
-        if preview.is_empty() {
+        let formatted = format_kook_outbound_markdown(text.trim());
+        let Some(preview) = split_kook_message(&formatted, MAX_KOOK_MESSAGE_CHARS)
+            .into_iter()
+            .next()
+        else {
             return false;
-        }
+        };
         let slot = {
             let map = self.streams.lock().unwrap();
             map.get(session_key).cloned()
@@ -1295,7 +1778,8 @@ impl ChannelAdapter for KookChannel {
         chat_id: &str,
         text: &str,
     ) -> bool {
-        let chunks = split_kook_message(text, MAX_KOOK_MESSAGE_CHARS);
+        let formatted = format_kook_outbound_markdown(text);
+        let chunks = split_kook_message(&formatted, MAX_KOOK_MESSAGE_CHARS);
         let active_stream = self.streams.lock().unwrap().remove(session_key);
         if chunks.is_empty() {
             return active_stream.is_some();
@@ -1333,7 +1817,8 @@ impl ChannelAdapter for KookChannel {
         } else {
             (ChatType::Dm, chat_id.trim())
         };
-        let chunks = split_kook_message(text, MAX_KOOK_MESSAGE_CHARS);
+        let formatted = format_kook_outbound_markdown(text);
+        let chunks = split_kook_message(&formatted, MAX_KOOK_MESSAGE_CHARS);
         if chunks.is_empty() {
             return Ok(());
         }
@@ -1797,5 +2282,155 @@ mod tests {
         assert!(hits.iter().any(|p| p.starts_with("/api/v3/direct-message/create")));
         assert!(hits.iter().any(|p| p.starts_with("/api/v3/direct-message/update")));
         assert!(hits.iter().any(|p| p.starts_with("/api/v3/asset/create")));
+    }
+
+    #[test]
+    fn cleans_kook_kmarkdown_tags_and_preserves_code_blocks() {
+        let raw = "(met)bot_100(met) 通知 (met)all(met) 去 (chn)9988(chn) 看 (spl)剧透(spl) (ins)重点(ins) (font)高亮(font)[success] (emj)ok(emj)[123/456] `(met)keep(met)`\n```text\n(met)in_fence(met)\n```";
+        let cleaned = clean_kook_kmarkdown(raw, "bot_100");
+        assert!(cleaned.contains("通知 @全体成员 去 #频道9988 看 剧透 重点 高亮 [ok]"));
+        assert!(cleaned.contains("`(met)keep(met)`"));
+        assert!(cleaned.contains("(met)in_fence(met)"));
+        assert!(!cleaned.contains("bot_100"));
+    }
+
+    #[test]
+    fn parses_kook_file_video_audio_card_buttons_and_quotes_without_raw_json() {
+        // 1. 文件附件 (type=4)
+        let file_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 4,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "https://img.kookapp.cn/attachments/report.pdf".into(),
+            msg_id: "m-file-1".into(),
+            msg_timestamp: 1798365900000,
+            extra: KookEventExtra {
+                attachments: Some(json!({
+                    "type": "file",
+                    "name": "需求评审.pdf",
+                    "size": 20480,
+                    "url": "https://img.kookapp.cn/attachments/report.pdf"
+                })),
+                ..Default::default()
+            },
+        };
+        let file_msg = parse_kook_event(&file_ev, "bot_100").expect("file event must parse");
+        assert!(file_msg.content.contains("【文件】需求评审.pdf（20.0 KB）"));
+        assert!(file_msg.content.contains("https://img.kookapp.cn/attachments/report.pdf"));
+
+        // 2. 视频 (type=3) 与语音 (type=8)
+        let video_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 3,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "https://img.kookapp.cn/attachments/demo.mp4".into(),
+            msg_id: "m-vid-1".into(),
+            msg_timestamp: 1798365901000,
+            extra: KookEventExtra {
+                attachments: Some(json!({
+                    "type": "video",
+                    "name": "录屏.mp4",
+                    "size": 2_097_152,
+                    "url": "https://img.kookapp.cn/attachments/demo.mp4"
+                })),
+                ..Default::default()
+            },
+        };
+        let vid_msg = parse_kook_event(&video_ev, "bot_100").expect("video event must parse");
+        assert!(vid_msg.content.contains("【视频】录屏.mp4（2.0 MB）"));
+
+        let audio_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 8,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "https://img.kookapp.cn/attachments/voice.ogg".into(),
+            msg_id: "m-aud-1".into(),
+            msg_timestamp: 1798365902000,
+            extra: KookEventExtra::default(),
+        };
+        let aud_msg = parse_kook_event(&audio_ev, "bot_100").expect("audio event must parse");
+        assert!(aud_msg.content.contains("【语音】https://img.kookapp.cn/attachments/voice.ogg"));
+
+        // 3. CardMessage 含链接按钮、文件模块与文字（不丢文件模块），以及纯分割线卡片不泄露 JSON
+        let rich_card = json!([{
+            "type": "card",
+            "modules": [
+                { "type": "header", "text": { "type": "plain-text", "content": "发版公告" } },
+                {
+                    "type": "section",
+                    "text": { "type": "kmarkdown", "content": "点击查看 (ins)变更详情(ins)" },
+                    "accessory": {
+                        "type": "button",
+                        "click": "link",
+                        "value": "https://example.com/release",
+                        "text": { "type": "plain-text", "content": "查看详情" }
+                    }
+                },
+                { "type": "file", "title": "changelog.md", "src": "https://img.kookapp.cn/attachments/changelog.md", "size": 4096 },
+                { "type": "divider" }
+            ]
+        }])
+        .to_string();
+        let (card_text, card_imgs) = parse_kook_card_message(&rich_card, "bot_100", false);
+        assert!(card_imgs.is_empty());
+        assert!(card_text.contains("发版公告"));
+        assert!(card_text.contains("点击查看 变更详情"));
+        assert!(card_text.contains("[查看详情](https://example.com/release)"));
+        assert!(card_text.contains("【文件】changelog.md（4.0 KB）"));
+        assert!(!card_text.contains("\"modules\""));
+
+        let empty_card = json!([{ "type": "card", "modules": [{ "type": "divider" }] }]).to_string();
+        let (empty_text, _) = parse_kook_card_message(&empty_card, "bot_100", false);
+        assert_eq!(empty_text, "【卡片消息】");
+
+        // 4. 引用文件消息
+        let quote_file_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 9,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "帮我总结这个文档".into(),
+            msg_id: "m-qfile-1".into(),
+            msg_timestamp: 1798365903000,
+            extra: KookEventExtra {
+                quote: Some(json!({
+                    "type": 4,
+                    "content": "https://img.kookapp.cn/attachments/spec.pdf",
+                    "attachments": { "type": "file", "name": "spec.pdf", "url": "https://img.kookapp.cn/attachments/spec.pdf" }
+                })),
+                ..Default::default()
+            },
+        };
+        let qf = parse_kook_event(&quote_file_ev, "bot_100").expect("quoted file must parse");
+        assert!(qf.content.contains("【引用消息】【文件】spec.pdf"));
+        assert!(qf.content.contains("帮我总结这个文档"));
+    }
+
+    #[test]
+    fn converts_gfm_tables_to_readable_kook_lists_and_splits_code_fences_cleanly() {
+        let md = "概览：\n\n| 渠道 | 状态 | 说明 |\n| --- | :---: | --- |\n| KOOK | 在线 | 支持长连接 |\n| 企微 | 已删除 | 不再重连 |\n\n```markdown\n| 原样 | 表格 |\n| --- | --- |\n| 保留 | 不转 |\n```";
+        let out = format_kook_outbound_markdown(md);
+        assert!(out.contains("• **KOOK**"));
+        assert!(out.contains("  - 状态：在线"));
+        assert!(out.contains("  - 说明：支持长连接"));
+        assert!(out.contains("• **企微**"));
+        assert!(out.contains("| 原样 | 表格 |"), "table inside code fence must remain intact");
+
+        let two_col = "| 项目 | 值 |\n| --- | --- |\n| 提交号 | abc1234 |";
+        let out2 = format_kook_outbound_markdown(two_col);
+        assert_eq!(out2, "• **提交号**：abc1234");
+
+        // 跨段代码块自动闭合与续接
+        let fenced = format!("```rust\n{}\n```", "let x = 1;\n".repeat(30));
+        let parts = split_kook_message(&fenced, 120);
+        assert!(parts.len() >= 2);
+        for p in &parts {
+            assert!(p.chars().count() <= 120, "chunk len {} exceeded limit", p.chars().count());
+            let fence_count = p.lines().filter(|l| l.trim_start().starts_with("```")).count();
+            assert_eq!(fence_count % 2, 0, "every split chunk must have balanced code fences:\n{p}");
+        }
     }
 }

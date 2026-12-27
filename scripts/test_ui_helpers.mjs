@@ -915,6 +915,162 @@ function testFirstBotOnboardingHelpers() {
   assert.strictEqual(okTg.payload.channels[0].proxy_url, "http://127.0.0.1:7890");
 }
 
+function testChannelDeleteAndLegacyKookCardHelpers() {
+  const bot = {
+    id: "bot-wecom-main",
+    name: "哈罗",
+    channel: "wecom",
+    enabled: true,
+    app_id: "aib_old",
+    secret: "sec_old",
+    owner_user_ids: ["wo_old", "kook_3597329697"],
+    channels_initialized: true,
+    permission_groups: Helpers.createDefaultPermissionGroups(),
+    channels: [
+      {
+        id: "ch_primary",
+        name: "企业微信 · 哈罗",
+        channel: "wecom",
+        enabled: true,
+        app_id: "aib_old",
+        secret: "sec_old",
+        proxy_url: "",
+        bot_username: "",
+        default_permission_group_id: "guest",
+        window_configs: [{ session_key: "dm:wo_old", reply_mode: "auto", permission_group_id: "super_admin" }]
+      },
+      {
+        id: "ch_kook_1",
+        name: "KOOK · 哈罗",
+        channel: "kook",
+        enabled: true,
+        app_id: "",
+        secret: "1/kook==",
+        proxy_url: "",
+        bot_username: "Haro#8888",
+        default_permission_group_id: "guest",
+        window_configs: [{ session_key: "dm:kook_3597329697", reply_mode: "auto", permission_group_id: "super_admin" }]
+      }
+    ]
+  };
+
+  // 1. 删除 ch_primary 企微渠道后切到剩余 KOOK 渠道，并清理旧企微字段与主人
+  const r1 = Helpers.removeChannelFromBotDraft(bot, "ch_primary");
+  assert.ok(r1.removed && r1.removed.id === "ch_primary");
+  assert.strictEqual(r1.remainingCount, 1);
+  assert.strictEqual(r1.nextActiveChannelId, "ch_kook_1");
+  assert.strictEqual(bot.channels_initialized, true);
+  assert.strictEqual(bot.channel, "kook");
+  assert.strictEqual(bot.enabled, true);
+  assert.strictEqual(bot.app_id, "");
+  assert.deepStrictEqual(bot.owner_user_ids, ["kook_3597329697"]);
+  Helpers.normalizeBotChannelsAndPermissions(bot);
+  assert.strictEqual(bot.channels.length, 1);
+  assert.strictEqual(bot.channels[0].id, "ch_kook_1");
+
+  // 2. 删除最后一个渠道后转为纯本地机器人，再执行 normalize 绝不复活 ch_primary
+  const r2 = Helpers.removeChannelFromBotDraft(bot, "ch_kook_1");
+  assert.strictEqual(r2.remainingCount, 0);
+  assert.strictEqual(r2.nextActiveChannelId, "");
+  assert.strictEqual(bot.channels_initialized, true);
+  assert.strictEqual(bot.enabled, true);
+  assert.strictEqual(bot.app_id, "");
+  assert.strictEqual(bot.secret, "");
+  assert.deepStrictEqual(bot.owner_user_ids, []);
+  assert.strictEqual(Helpers.isLocalOnlyBot(bot), true);
+  Helpers.normalizeBotChannelsAndPermissions(bot);
+  assert.strictEqual(bot.channels.length, 0);
+
+  // 3. 历史旧 KOOK CardMessage JSON 只读兜底解析
+  const singleImgCard = JSON.stringify([
+    {
+      type: "card",
+      modules: [
+        {
+          type: "container",
+          elements: [
+            { type: "image", src: "https://img.kookapp.cn/assets/2026-12/27/legacy.png" }
+          ]
+        }
+      ]
+    }
+  ]);
+  const parsedSingle = Helpers.parseLegacyKookCardContent(singleImgCard);
+  assert.ok(parsedSingle && parsedSingle.isLegacyCard);
+  assert.strictEqual(parsedSingle.text, "");
+  assert.strictEqual(parsedSingle.images.length, 1);
+  assert.strictEqual(parsedSingle.images[0].src, "https://img.kookapp.cn/assets/2026-12/27/legacy.png");
+  assert.strictEqual(parsedSingle.previewText, "[图片]");
+
+  const mixedCard = JSON.stringify([
+    {
+      type: "card",
+      modules: [
+        { type: "header", text: { type: "plain-text", content: "测试卡片" } },
+        {
+          type: "section",
+          text: { type: "kmarkdown", content: "点击 (ins)链接(ins)" },
+          accessory: {
+            type: "button",
+            click: "link",
+            value: "https://example.com/doc",
+            text: { type: "plain-text", content: "打开文档" }
+          }
+        },
+        {
+          type: "image-group",
+          elements: [
+            { type: "image", src: "https://evil.example/tracker.png" },
+            { type: "image", src: "javascript:alert(1)" },
+            { type: "image", src: "https://img.kaiheila.cn/assets/ok.jpg" }
+          ]
+        }
+      ]
+    }
+  ]);
+  const parsedMixed = Helpers.parseLegacyKookCardContent(mixedCard);
+  assert.ok(parsedMixed && parsedMixed.isLegacyCard);
+  assert.ok(parsedMixed.text.includes("测试卡片"));
+  assert.ok(parsedMixed.text.includes("点击 链接"));
+  assert.ok(parsedMixed.text.includes("[打开文档](https://example.com/doc)"));
+  // 仅放行可信 KOOK CDN HTTPS 图片，拦截第三方与 javascript: 链接
+  assert.strictEqual(parsedMixed.images.length, 1);
+  assert.strictEqual(parsedMixed.images[0].src, "https://img.kaiheila.cn/assets/ok.jpg");
+
+  // 普通文本与非卡片 JSON 不误触发
+  assert.strictEqual(Helpers.parseLegacyKookCardContent("你好世界"), null);
+  assert.strictEqual(Helpers.parseLegacyKookCardContent("{\"a\":1}"), null);
+
+  // 4. 桌面端外部超链接分类与协议白名单校验
+  const extHttps = Helpers.classifyExternalBrowserLink("https://github.com/haro/repo?a=1&b=2#top", "http://tauri.localhost");
+  assert.deepStrictEqual(extHttps, {
+    isExternal: true,
+    blocked: false,
+    safeUrl: "https://github.com/haro/repo?a=1&b=2#top"
+  });
+  const extOtherLocalPort = Helpers.classifyExternalBrowserLink("http://127.0.0.1:18766/app", "http://127.0.0.1:8787");
+  assert.strictEqual(extOtherLocalPort.isExternal, true);
+  assert.strictEqual(extOtherLocalPort.blocked, false);
+
+  // 同源内部路由、相对路径与锚点保持应用内处理
+  assert.strictEqual(Helpers.classifyExternalBrowserLink("#tasks", "http://tauri.localhost").isExternal, false);
+  assert.strictEqual(Helpers.classifyExternalBrowserLink("/api/messages/image?msg_uid=1", "http://127.0.0.1:8787").isExternal, false);
+  assert.strictEqual(Helpers.classifyExternalBrowserLink("http://127.0.0.1:8787/index.html", "http://127.0.0.1:8787").isExternal, false);
+  assert.strictEqual(Helpers.classifyExternalBrowserLink("http://tauri.localhost/index.html", "http://tauri.localhost").isExternal, false);
+
+  // 危险协议与内嵌凭据拦截
+  for (const unsafe of [
+    "file:///C:/Windows/win.ini",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "https://user:pass@example.com/"
+  ]) {
+    const res = Helpers.classifyExternalBrowserLink(unsafe, "http://tauri.localhost");
+    assert.strictEqual(res.isExternal, false);
+    assert.strictEqual(res.blocked, true, "must block " + unsafe);
+  }
+}
+
 testWorkspaceFormAndPreviewHelpers();
 testModelEffortAndBotRoutingHelpers();
 testMinimalBotConfigHelpers();
@@ -924,4 +1080,5 @@ testTelegramChannelHelpers();
 testLocalBotAndDesktopChatHelpers();
 testFirstBotOnboardingHelpers();
 testTaskResumeUiHelpers();
-console.log("ALL UI HELPERS UNIT TESTS PASSED (14/14)");
+testChannelDeleteAndLegacyKookCardHelpers();
+console.log("ALL UI HELPERS UNIT TESTS PASSED (15/15)");

@@ -34,6 +34,21 @@ const SESSION_STATE_TTL: Duration = Duration::from_secs(7_200);
 const SESSION_MAP_MAX_ENTRIES: usize = 512;
 const COOLDOWN_MAX_ENTRIES: usize = 1024;
 const MCP_RELAY_COOLDOWN_MS: i64 = 600_000;
+const COMPLETION_DEDUP_WINDOW_MS: i64 = 300_000;
+
+fn display_canonical_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                return rest.to_string();
+            }
+        }
+    }
+    raw.into_owned()
+}
 
 fn prune_timed_entries<V>(
     map: &mut HashMap<String, (V, Instant)>,
@@ -466,6 +481,7 @@ pub struct Orchestrator {
     desktop_origin_tasks: Arc<Mutex<HashSet<String>>>,
     task_origin_bots: Arc<Mutex<HashMap<String, String>>>,
     in_flight_notifications: Arc<Mutex<HashSet<NotificationKey>>>,
+    scheduled_completion_retries: Arc<Mutex<HashSet<NotificationKey>>>,
     directory_client: WeComDirectoryClient,
     pending_contact_lookups: Arc<Mutex<HashSet<String>>>,
     contact_lookup_cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
@@ -516,6 +532,7 @@ impl Orchestrator {
             desktop_origin_tasks,
             task_origin_bots,
             in_flight_notifications: Arc::new(Mutex::new(HashSet::new())),
+            scheduled_completion_retries: Arc::new(Mutex::new(HashSet::new())),
             directory_client: WeComDirectoryClient::new(),
             pending_contact_lookups: Arc::new(Mutex::new(HashSet::new())),
             contact_lookup_cooldowns: Arc::new(Mutex::new(HashMap::new())),
@@ -3360,9 +3377,10 @@ impl Orchestrator {
             Some(cap) => format!("[图片] {}（{size_kb:.1} KB）：{cap}", img.filename),
             None => format!("[图片] {}（{size_kb:.1} KB）", img.filename),
         };
+        let clean_image_path = display_canonical_path(&img.canonical_path);
         let media_meta = json!({
             "file_name": img.filename,
-            "image_path": img.canonical_path.to_string_lossy(),
+            "image_path": clean_image_path,
             "format": img.format.as_str(),
             "mime": img.mime_type,
             "size_bytes": img.size_bytes,
@@ -3412,7 +3430,7 @@ impl Orchestrator {
             "msg_uid": out_uid,
             "session_key": session.session_key,
             "file_name": img.filename,
-            "image_path": img.canonical_path.to_string_lossy(),
+            "image_path": clean_image_path,
             "format": img.format.as_str(),
             "size_bytes": img.size_bytes,
             "media_id": media_id,
@@ -3564,6 +3582,15 @@ impl Orchestrator {
         Ok(new_task)
     }
 
+    /// 清理已删除渠道在内存中的会话路由缓存，避免回信误指回旧渠道 ID。
+    pub fn prune_removed_channel_routes(&self, removed_channel_ids: &[String]) {
+        if removed_channel_ids.is_empty() {
+            return;
+        }
+        let mut map = self.session_channels.lock().unwrap();
+        map.retain(|_, (cid, _)| !removed_channel_ids.iter().any(|r| r == cid));
+    }
+
     // 仅恢复新版本结单后尚未通知的订阅，不重新执行任务、审批和复盘。
     pub fn recover_completion_notifications(&self) {
         let tasks = match self.store.pending_completion_tasks() {
@@ -3578,24 +3605,54 @@ impl Orchestrator {
         }
     }
 
+    fn try_claim_retry_loop(
+        &self,
+        task_id: &str,
+        session_key: &str,
+        round: i64,
+    ) -> Option<NotificationClaimGuard> {
+        let key = (task_id.to_string(), session_key.to_string(), round);
+        let mut set = self.scheduled_completion_retries.lock().unwrap();
+        if !set.insert(key.clone()) {
+            return None;
+        }
+        Some(NotificationClaimGuard {
+            claims: self.scheduled_completion_retries.clone(),
+            key,
+        })
+    }
+
     fn schedule_completion_retry(&self, task: Task, immediate: bool) {
-        let orch = self.clone();
-        tokio::spawn(async move {
-            let info = TaskCompletionInfo {
-                task_id: task.task_id.clone(),
-                steps: task.steps.max(0) as usize,
-                elapsed_sec: task.elapsed_ms as f64 / 1000.0,
+        for sub in task.subscribers.clone() {
+            let Some(retry_guard) =
+                self.try_claim_retry_loop(&task.task_id, &sub.session_key, sub.completion_round)
+            else {
+                continue;
             };
-            for attempt in 0..=60 {
-                if attempt > 0 || !immediate {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+            let mut single_task = task.clone();
+            single_task.subscribers = vec![sub];
+            let orch = self.clone();
+            tokio::spawn(async move {
+                let _guard = retry_guard;
+                let info = TaskCompletionInfo {
+                    task_id: single_task.task_id.clone(),
+                    steps: single_task.steps.max(0) as usize,
+                    elapsed_sec: single_task.elapsed_ms as f64 / 1000.0,
+                };
+                for attempt in 0..=60 {
+                    if attempt > 0 || !immediate {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    if orch.notify_subscribers(&single_task, &info).await.is_empty() {
+                        return;
+                    }
                 }
-                if orch.notify_subscribers(&task, &info).await.is_empty() {
-                    return;
-                }
-            }
-            warn!("结单补发超时，保留待通知状态 task_id={}", task.task_id);
-        });
+                warn!(
+                    "结单补发超时，保留待通知状态 task_id={}",
+                    single_task.task_id
+                );
+            });
+        }
     }
 
     #[cfg(test)]
@@ -3670,6 +3727,12 @@ impl Orchestrator {
             };
             let sk = &sub.session_key;
             let round = sub.completion_round;
+            let uid = format!("completion:{}:{}:{round}:{sk}", task.task_id.len(), task.task_id);
+            if self.store.is_completion_delivered(&task.task_id, sk, round) {
+                self.store
+                    .mark_subscription_notified_with_uid(&info.task_id, sk, round, &uid);
+                continue;
+            }
             if !self.store.completion_pending(&task.task_id, sk, round) {
                 continue;
             }
@@ -3687,7 +3750,6 @@ impl Orchestrator {
                 self.resolve_bot_for_task(&settings, &task.task_id, sk)
             };
             // 每轮每个接收人只存一条消息，断网重试只重发原文，不再唤醒总管。
-            let uid = format!("completion:{}:{}:{round}:{sk}", task.task_id.len(), task.task_id);
             let cached = self.store.get_message_by_uid(&uid);
             let text = if let Some(msg) = &cached {
                 if msg.bot_id != bot.id || msg.chat_id != target.chat_id
@@ -3736,6 +3798,29 @@ impl Orchestrator {
                 Some(format_direct_completion_message(task, status_label, target.trust_tier))
             };
             if let Some(text) = text {
+                // 跨重启/回调抖动的内容级幂等去重：若同一任务在同一窗口 5 分钟内已送达过完全一致的结单汇报，直接收口不再连发。
+                if cached.is_none()
+                    && self.store.has_recent_identical_completion(
+                        &task.task_id,
+                        sk,
+                        &text,
+                        COMPLETION_DEDUP_WINDOW_MS,
+                    )
+                {
+                    info!(
+                        task_id = %task.task_id,
+                        session_key = %sk,
+                        round = round,
+                        "检测到近期已发送过相同内容的结单汇报，跳过重复推送"
+                    );
+                    self.store.mark_subscription_notified_with_uid(
+                        &info.task_id,
+                        sk,
+                        round,
+                        &uid,
+                    );
+                    continue;
+                }
                 if cached.is_none() && !self.record_completion(&uid, &bot, &target, &text, deliver_external) {
                     warn!("结单消息保存失败 task_id={}", task.task_id);
                     continue;
@@ -3747,7 +3832,8 @@ impl Orchestrator {
                     continue;
                 }
             }
-            self.store.mark_subscription_notified(&info.task_id, &sub.session_key, sub.completion_round);
+            self.store
+                .mark_subscription_notified_with_uid(&info.task_id, &sub.session_key, sub.completion_round, &uid);
         }
         retries
     }
@@ -3759,7 +3845,8 @@ impl Orchestrator {
             .unwrap_or(haro_core::ChannelKind::WeCom);
         let cid = self.channel_id_for_session(sk);
         let Some(channel) = bot.find_channel_for_session(cid.as_deref(), sk) else { return false };
-        if !bot.enabled || !channel.enabled || channel.channel != kind
+        let bot_active = bot.enabled || bot.channels.iter().any(|c| c.enabled);
+        if !bot_active || !channel.enabled || channel.channel != kind
             || cid.as_ref().is_some_and(|id| id != &channel.id)
         {
             return false;
@@ -3767,7 +3854,12 @@ impl Orchestrator {
         let Some(adapter) = self.channels.exact_adapter(&bot.id, &channel.id, kind) else {
             return false;
         };
-        adapter.send_proactive_async(&target.chat_id, text).await
+        let target_arg = if kind == haro_core::ChannelKind::Kook {
+            sk.as_str()
+        } else {
+            target.chat_id.as_str()
+        };
+        adapter.send_proactive_async(target_arg, text).await
     }
 
     fn spawn_post_cancel_evolution(&self, task_id: String) {

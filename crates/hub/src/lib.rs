@@ -4450,4 +4450,84 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn completion_delivery_is_idempotent_across_restarts_and_deduplicates_identical_text() {
+        let (orch, store, _, _, tmp) = test_orchestrator_with(Arc::new(HeuristicOnlyDistiller));
+        let mut settings = store.load_settings();
+        settings.relay_task_result_via_orchestrator = false;
+        store.save_settings(&settings).unwrap();
+
+        let sk = "dm:sim_owner";
+        store
+            .ensure_session(sk, ChatType::Dm, "sim_owner", "主人", TrustTier::Owner)
+            .unwrap();
+        let id = "T-dedup-restart";
+        store
+            .create_task(
+                id,
+                "结单幂等测试",
+                "p",
+                "owner_only",
+                HarnessKind::Codex,
+                &tmp.to_string_lossy(),
+                sk,
+                "running",
+                "进行中",
+            )
+            .unwrap();
+
+        // 1. 第 1 轮结单并完成通知
+        store
+            .finish_task(id, "done", "完成", Some("本次核验全部通过"), None, Some(2), Some(500))
+            .unwrap();
+        let info = TaskCompletionInfo {
+            task_id: id.into(),
+            steps: 2,
+            elapsed_sec: 0.5,
+        };
+        orch.on_task_completed(info.clone()).await;
+        assert!(store.is_completion_delivered(id, sk, 1));
+        assert!(store.pending_completion_tasks().unwrap().is_empty());
+        assert_eq!(store.recent_messages(Some(sk), 10).len(), 1);
+
+        // 2. 即使重启或回调抖动反复触发 on_task_completed / recover_completion_notifications，也不得重复发送
+        orch.on_task_completed(info.clone()).await;
+        orch.recover_completion_notifications();
+        orch.recover_completion_notifications();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(store.recent_messages(Some(sk), 10).len(), 1);
+
+        // 3. 若因重启续跑在同一任务上开启第 2 轮且产生完全相同的结单正文，5 分钟去重窗口拦截二次推送
+        store
+            .update_task(id, Some("failed"), Some("模拟重启中断"), None, None)
+            .unwrap();
+        store.prepare_task_for_manual_resume(id, "重启续跑").unwrap();
+        store
+            .finish_task(id, "done", "完成", Some("本次核验全部通过"), None, Some(2), Some(500))
+            .unwrap();
+        orch.on_task_completed(info.clone()).await;
+        assert!(store.is_completion_delivered(id, sk, 2));
+        assert!(store.pending_completion_tasks().unwrap().is_empty());
+        assert_eq!(
+            store.recent_messages(Some(sk), 10).len(),
+            1,
+            "identical completion text within dedup window must not emit a duplicate message"
+        );
+
+        // 4. 若产生新的实质性不同结论，仍正常送达
+        store
+            .update_task(id, Some("failed"), Some("准备二次补充"), None, None)
+            .unwrap();
+        store.prepare_task_for_manual_resume(id, "补充新结论").unwrap();
+        store
+            .finish_task(id, "done", "完成", Some("补充实机冒烟通过"), None, Some(3), Some(800))
+            .unwrap();
+        orch.on_task_completed(info).await;
+        let msgs = store.recent_messages(Some(sk), 10);
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs.iter().any(|m| m.content.contains("补充实机冒烟通过")));
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }

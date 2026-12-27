@@ -689,7 +689,16 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
     }
 
     let mut creds_changed = true;
+    let mut removed_channel_ids: Vec<String> = Vec::new();
     if let Some(existing) = settings.bots.iter_mut().find(|b| b.id == bot.id) {
+        let new_ids: std::collections::HashSet<&str> =
+            bot.channels.iter().map(|c| c.id.as_str()).collect();
+        removed_channel_ids = existing
+            .channels
+            .iter()
+            .filter(|c| !new_ids.contains(c.id.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
         let old_conn_sig: Vec<(String, haro_core::ChannelKind, bool, String, String, String)> =
             existing
                 .channels
@@ -803,6 +812,10 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
         }
     }
 
+    if !removed_channel_ids.is_empty() {
+        st.orchestrator
+            .prune_removed_channel_routes(&removed_channel_ids);
+    }
     if creds_changed {
         st.channels.reload_bot(&bot, st.inbound_callback()).await;
     }
@@ -1760,8 +1773,24 @@ fn summarize_message_preview(m: &Message) -> String {
         let short: String = cleaned.chars().take(60).collect();
         return format!("[图片] {short}");
     }
-    let single_line = m
-        .content
+    let trimmed = m.content.trim();
+    let display_text = if (trimmed.starts_with('[') || trimmed.starts_with('{'))
+        && trimmed.contains("\"type\"")
+        && trimmed.contains("\"card\"")
+        && trimmed.contains("\"modules\"")
+    {
+        let (card_text, card_imgs) = haro_channels::parse_kook_card_message(trimmed, "", false);
+        if card_text == "【图片】" && !card_imgs.is_empty() {
+            "[图片]".to_string()
+        } else if !card_imgs.is_empty() {
+            format!("[图文] {card_text}")
+        } else {
+            card_text
+        }
+    } else {
+        m.content.clone()
+    };
+    let single_line = display_text
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -7661,6 +7690,162 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done_res["status_code"], 409);
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn api_save_bot_deletes_primary_wecom_without_resurrection_and_previews_kook_outbound_image() {
+        let tmp = std::env::temp_dir().join(format!("haro-ch-del-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = AppState::bootstrap(tmp.clone()).unwrap();
+
+        // 1. 构造含原主企微渠道 ch_primary + KOOK 渠道的机器人并落盘
+        let mut settings = state.store.load_settings();
+        settings.channels.wecom.enabled = true;
+        settings.channels.wecom.bot_id = "aib_legacy_wecom".into();
+        settings.channels.wecom.secret = "sec_legacy_wecom".into();
+        settings.owner_user_ids = vec!["wo_legacy".into()];
+        settings.ensure_bots();
+        settings.bots[0].channels.push(haro_core::BotChannelConfig {
+            id: "ch_kook_1".into(),
+            name: "KOOK · 个人中枢".into(),
+            channel: haro_core::ChannelKind::Kook,
+            enabled: true,
+            app_id: String::new(),
+            secret: "1/kook-token==".into(),
+            proxy_url: String::new(),
+            bot_username: "Haro#8888".into(),
+            default_permission_group_id: haro_core::GUEST_GROUP_ID.into(),
+            window_configs: vec![haro_core::ChannelWindowConfig {
+                session_key: "dm:kook_3597329697".into(),
+                reply_mode: Some(ReplyMode::Auto),
+                permission_group_id: Some(haro_core::SUPER_ADMIN_GROUP_ID.into()),
+            }],
+        });
+        settings.bots[0]
+            .validate_and_normalize_channels_and_permissions()
+            .unwrap();
+        settings.sync_runtime_from_primary_bot();
+        state.store.save_settings(&settings).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let app = build_router(state.clone(), None);
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 2. 通过 /api/bots/save 删除 ch_primary 企微渠道，仅保留 KOOK 渠道
+        let mut payload = settings.bots[0].clone();
+        payload.channels.retain(|c| c.id != haro_core::PRIMARY_CHANNEL_ID);
+        payload.channels[0].secret.clear(); // 留空测试服务端自动保留 KOOK 已存密钥
+        payload.channels_initialized = true;
+        payload.sync_legacy_fields_from_channels();
+
+        let save_res: Value = client
+            .post(format!("{base}/api/bots/save"))
+            .header("x-haro-token", state.local_access_token.as_str())
+            .json(&payload)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(save_res["status_code"], 0);
+
+        // 3. 重新打开 SQLite 验证重启后加载：企微渠道彻底消失且永不复活，KOOK 密钥完整保留
+        let reopened = Store::open(&tmp.join("state.db")).unwrap();
+        let reloaded = reopened.load_settings();
+        let bot = &reloaded.bots[0];
+        assert!(bot.channels_initialized);
+        assert_eq!(bot.channels.len(), 1);
+        assert_eq!(bot.channels[0].id, "ch_kook_1");
+        assert_eq!(bot.channels[0].channel, haro_core::ChannelKind::Kook);
+        assert_eq!(bot.channels[0].secret, "1/kook-token==");
+        assert_eq!(bot.channel, haro_core::ChannelKind::Kook);
+        assert!(bot.app_id.is_empty());
+        assert!(!reloaded.channels.wecom.enabled);
+        assert!(reloaded.channels.wecom.bot_id.is_empty());
+        assert!(reloaded.channels.wecom.secret.is_empty());
+
+        // 4. 测试桌面端出站图片消息（KOOK 窗口）经 /api/messages/image 正常返回图片字节，且历史旧卡片预览不泄露 JSON
+        let img_dir = tmp.join("tasks/T-kook-img");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let img_file = img_dir.join("preview.png");
+        // 最小合法 1x1 PNG（含完整签名、IHDR、IDAT、IEND）
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+            0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&img_file, png_bytes).unwrap();
+
+        state
+            .store
+            .insert_message_with_media_for_bot(
+                "img-kook-out-1",
+                "digital_employee",
+                &bot.id,
+                ChatType::Dm,
+                "kook_3597329697",
+                "dm:kook_3597329697",
+                "digital_employee",
+                &bot.name,
+                "out",
+                "[图片] preview.png（0.1 KB）",
+                false,
+                "image",
+                Some(&json!({
+                    "file_name": "preview.png",
+                    "image_path": img_file.to_string_lossy(),
+                    "format": "png",
+                    "mime": "image/png"
+                })),
+            )
+            .unwrap();
+
+        let img_resp = client
+            .get(format!("{base}/api/messages/image?msg_uid=img-kook-out-1"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(img_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            img_resp.headers().get(reqwest::header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
+        assert_eq!(img_resp.bytes().await.unwrap().as_ref(), png_bytes);
+
+        // 验证旧版 KOOK 卡片 JSON 在会话摘要中不再原样露出 JSON
+        let legacy_card_msg = Message {
+            id: 99,
+            msg_uid: "kook-old-card-1".into(),
+            channel: "kook".into(),
+            bot_id: bot.id.clone(),
+            chat_type: ChatType::Dm,
+            chat_id: "kook_3597329697".into(),
+            session_key: "dm:kook_3597329697".into(),
+            sender_id: "kook_3597329697".into(),
+            sender_name: "主人".into(),
+            direction: "in".into(),
+            content: r#"[{"type":"card","modules":[{"type":"container","elements":[{"type":"image","src":"https://img.kookapp.cn/assets/old.png"}]}]}]"#.into(),
+            is_mentioned: true,
+            created_at: 1798365000000,
+            msg_type: "text".into(),
+            media_meta: None,
+        };
+        assert_eq!(summarize_message_preview(&legacy_card_msg), "[图片]");
 
         server_handle.abort();
         let _ = std::fs::remove_dir_all(tmp);

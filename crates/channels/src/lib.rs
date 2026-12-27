@@ -7,9 +7,9 @@ pub mod wecom;
 
 pub use contacts::WeComDirectoryClient;
 pub use kook::{
-    parse_kook_card_message, parse_kook_event, parse_kook_target_id, redact_kook_secret,
-    split_kook_message, verify_kook_bot_token, KookBotIdentity, KookChannel,
-    MAX_KOOK_MESSAGE_CHARS,
+    clean_kook_kmarkdown, format_kook_outbound_markdown, parse_kook_card_message, parse_kook_event,
+    parse_kook_target_id, redact_kook_secret, split_kook_message, verify_kook_bot_token,
+    KookBotIdentity, KookChannel, MAX_KOOK_MESSAGE_CHARS,
 };
 pub use media::{
     detect_image_format, md5_hex, validate_image_path_and_load, ImageFormat, ValidatedImage,
@@ -106,10 +106,13 @@ pub fn channel_runtime_key(bot_id: &str, channel_id: &str) -> String {
     format!("{}:{}", bot_id.trim(), channel_id.trim())
 }
 
-/// 多机器人多渠道入口管理器：支持每个机器人并行接入企微与 Telegram 渠道，按 `(bot_id, channel_id)` 独立热重载与路由回信。
+type ChannelConnSig = (ChannelKind, bool, String, String, String);
+
+/// 多机器人多渠道入口管理器：支持每个机器人并行接入企微、KOOK 与 Telegram 渠道，按 `(bot_id, channel_id)` 独立增量热重载与路由回信。
 #[derive(Clone)]
 pub struct ChannelManager {
     channels: Arc<Mutex<HashMap<String, Arc<dyn ChannelAdapter>>>>,
+    active_configs: Arc<Mutex<HashMap<String, ChannelConnSig>>>,
     session_route: Arc<Mutex<HashMap<String, (String, Instant)>>>,
 }
 
@@ -123,6 +126,7 @@ impl ChannelManager {
     pub fn new() -> Self {
         Self {
             channels: Arc::new(Mutex::new(HashMap::new())),
+            active_configs: Arc::new(Mutex::new(HashMap::new())),
             session_route: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -135,17 +139,87 @@ impl ChannelManager {
         }
     }
 
-    /// 仅热重载单个机器人名下的所有渠道连接，绝不打断其他正在在线的机器人。
+    /// 增量热重载单个机器人名下的渠道连接：仅断开被删除、禁用或凭证变更的渠道，绝不中断同机器人保留的其他在线渠道（如 KOOK）。
     pub async fn reload_bot(&self, bot: &BotProfile, on_inbound: InboundCallback) {
-        self.stop_bot(&bot.id).await;
         let mut normalized = bot.clone();
         normalized.ensure_channels_and_permissions();
+        let prefix = format!("{}:", normalized.id.trim());
 
+        let mut desired: HashMap<String, (&BotChannelConfig, ChannelConnSig)> = HashMap::new();
         for ch_cfg in &normalized.channels {
             if !ch_cfg.enabled {
                 continue;
             }
+            let has_required_creds = match ch_cfg.channel {
+                ChannelKind::WeCom => {
+                    !ch_cfg.app_id.trim().is_empty() && !ch_cfg.secret.trim().is_empty()
+                }
+                ChannelKind::Telegram | ChannelKind::Kook => !ch_cfg.secret.trim().is_empty(),
+                ChannelKind::Feishu | ChannelKind::DingTalk => false,
+            };
+            if !has_required_creds {
+                continue;
+            }
+            let rkey = channel_runtime_key(&normalized.id, &ch_cfg.id);
+            let sig = (
+                ch_cfg.channel,
+                ch_cfg.enabled,
+                ch_cfg.app_id.clone(),
+                ch_cfg.secret.clone(),
+                ch_cfg.proxy_url.clone(),
+            );
+            desired.insert(rkey, (ch_cfg, sig));
+        }
+
+        // 1. 停止并清理已删除、已关闭或配置变更的旧渠道连接，同时清理其残留的 session_route
+        let (to_stop, removed_keys): (Vec<Arc<dyn ChannelAdapter>>, Vec<String>) = {
+            let mut ch_map = self.channels.lock().unwrap();
+            let mut cfg_map = self.active_configs.lock().unwrap();
+            let existing_keys: Vec<String> = ch_map
+                .keys()
+                .filter(|k| k.as_str() == normalized.id || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            let mut adapters = Vec::new();
+            let mut removed = Vec::new();
+            for key in existing_keys {
+                let keep_unchanged = desired.get(&key).is_some_and(|(_, new_sig)| {
+                    cfg_map.get(&key).is_some_and(|old_sig| old_sig == new_sig)
+                });
+                if !keep_unchanged {
+                    if let Some(ch) = ch_map.remove(&key) {
+                        adapters.push(ch);
+                    }
+                    cfg_map.remove(&key);
+                    removed.push(key);
+                }
+            }
+            (adapters, removed)
+        };
+        if !removed_keys.is_empty() {
+            let mut routes = self.session_route.lock().unwrap();
+            routes.retain(|_, (route, _)| !removed_keys.iter().any(|rk| rk == route));
+        }
+        for ch in to_stop {
+            ch.stop().await;
+        }
+
+        // 2. 启动新增或凭证变更的渠道，跳过未变更且仍在运行中的渠道
+        for ch_cfg in &normalized.channels {
             let runtime_key = channel_runtime_key(&normalized.id, &ch_cfg.id);
+            let Some((_, sig)) = desired.get(&runtime_key) else {
+                continue;
+            };
+            let already_running_unchanged = {
+                let ch_map = self.channels.lock().unwrap();
+                let cfg_map = self.active_configs.lock().unwrap();
+                ch_map.contains_key(&runtime_key)
+                    && cfg_map.get(&runtime_key).is_some_and(|old| old == sig)
+            };
+            if already_running_unchanged {
+                continue;
+            }
+
             let session_route = self.session_route.clone();
             let bid = normalized.id.clone();
             let cid = ch_cfg.id.clone();
@@ -161,9 +235,6 @@ impl ChannelManager {
 
             match ch_cfg.channel {
                 ChannelKind::WeCom => {
-                    if ch_cfg.app_id.trim().is_empty() || ch_cfg.secret.trim().is_empty() {
-                        continue;
-                    }
                     let mut single_bot = normalized.clone();
                     single_bot.channel = ch_cfg.channel;
                     single_bot.enabled = ch_cfg.enabled;
@@ -175,13 +246,14 @@ impl ChannelManager {
                         self.channels
                             .lock()
                             .unwrap()
-                            .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                            .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
+                        self.active_configs
+                            .lock()
+                            .unwrap()
+                            .insert(runtime_key, sig.clone());
                     }
                 }
                 ChannelKind::Telegram => {
-                    if ch_cfg.secret.trim().is_empty() {
-                        continue;
-                    }
                     let ch = Arc::new(telegram::TelegramChannel::new());
                     if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
                         tracing::warn!(
@@ -194,12 +266,13 @@ impl ChannelManager {
                     self.channels
                         .lock()
                         .unwrap()
-                        .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                        .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
+                    self.active_configs
+                        .lock()
+                        .unwrap()
+                        .insert(runtime_key, sig.clone());
                 }
                 ChannelKind::Kook => {
-                    if ch_cfg.secret.trim().is_empty() {
-                        continue;
-                    }
                     let ch = Arc::new(kook::KookChannel::new());
                     if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
                         tracing::warn!(
@@ -212,7 +285,11 @@ impl ChannelManager {
                     self.channels
                         .lock()
                         .unwrap()
-                        .insert(runtime_key, ch as Arc<dyn ChannelAdapter>);
+                        .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
+                    self.active_configs
+                        .lock()
+                        .unwrap()
+                        .insert(runtime_key, sig.clone());
                 }
                 ChannelKind::Feishu | ChannelKind::DingTalk => {}
             }
@@ -223,13 +300,21 @@ impl ChannelManager {
         let prefix = format!("{}:", bot_id.trim());
         let to_stop: Vec<Arc<dyn ChannelAdapter>> = {
             let mut map = self.channels.lock().unwrap();
+            let mut cfg_map = self.active_configs.lock().unwrap();
             let keys: Vec<String> = map
                 .keys()
                 .filter(|k| k.as_str() == bot_id || k.starts_with(&prefix))
                 .cloned()
                 .collect();
+            for k in &keys {
+                cfg_map.remove(k);
+            }
             keys.into_iter().filter_map(|k| map.remove(&k)).collect()
         };
+        {
+            let mut routes = self.session_route.lock().unwrap();
+            routes.retain(|_, (route, _)| route.as_str() != bot_id && !route.starts_with(&prefix));
+        }
         for ch in to_stop {
             ch.stop().await;
         }
@@ -248,6 +333,8 @@ impl ChannelManager {
             .drain()
             .map(|(_, ch)| ch)
             .collect();
+        self.active_configs.lock().unwrap().clear();
+        self.session_route.lock().unwrap().clear();
         for ch in all {
             ch.stop().await;
         }
@@ -549,7 +636,14 @@ impl ChannelManager {
 
     pub async fn send_proactive_async(&self, session_key: &str, chat_id: &str, text: &str) -> bool {
         match self.pick_channel(session_key) {
-            Some(ch) => ch.send_proactive_async(chat_id, text).await,
+            Some(ch) => {
+                let target = if ch.kind() == ChannelKind::Kook {
+                    session_key
+                } else {
+                    chat_id
+                };
+                ch.send_proactive_async(target, text).await
+            }
             None => false,
         }
     }
@@ -648,13 +742,18 @@ impl ChannelManager {
 
     pub async fn send_proactive_checked(&self, session_key: &str, chat_id: &str, text: &str) -> Result<()> {
         let ch = self.pick_channel(session_key).ok_or_else(|| {
-            if infer_channel_kind_from_session_key(session_key) == Some(ChannelKind::Telegram) {
-                anyhow::anyhow!("当前没有在线的 Telegram 机器人连接")
-            } else {
-                anyhow::anyhow!("当前没有在线的企微机器人连接")
+            match infer_channel_kind_from_session_key(session_key) {
+                Some(ChannelKind::Telegram) => anyhow::anyhow!("当前没有在线的 Telegram 机器人连接"),
+                Some(ChannelKind::Kook) => anyhow::anyhow!("当前没有在线的 KOOK 机器人连接"),
+                _ => anyhow::anyhow!("当前没有在线的企微机器人连接"),
             }
         })?;
-        ch.send_proactive_checked(chat_id, text).await
+        let target = if ch.kind() == ChannelKind::Kook {
+            session_key
+        } else {
+            chat_id
+        };
+        ch.send_proactive_checked(target, text).await
     }
 
     pub async fn send_image(
@@ -666,10 +765,10 @@ impl ChannelManager {
         bytes: &[u8],
     ) -> Result<String> {
         let ch = self.pick_channel(session_key).ok_or_else(|| {
-            if infer_channel_kind_from_session_key(session_key) == Some(ChannelKind::Telegram) {
-                anyhow::anyhow!("当前没有在线的 Telegram 机器人连接")
-            } else {
-                anyhow::anyhow!("当前没有在线的企微机器人连接")
+            match infer_channel_kind_from_session_key(session_key) {
+                Some(ChannelKind::Telegram) => anyhow::anyhow!("当前没有在线的 Telegram 机器人连接"),
+                Some(ChannelKind::Kook) => anyhow::anyhow!("当前没有在线的 KOOK 机器人连接"),
+                _ => anyhow::anyhow!("当前没有在线的企微机器人连接"),
             }
         })?;
         ch.send_image(session_key, chat_type, chat_id, filename, bytes)
@@ -802,5 +901,126 @@ mod multi_channel_tests {
         assert_eq!(tg_images.load(Ordering::SeqCst), 1);
         assert_eq!(wecom_replies.load(Ordering::SeqCst), 1);
         assert_eq!(wecom_images.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reload_bot_stops_deleted_wecom_without_interrupting_retained_kook_channel() {
+        use std::sync::atomic::AtomicBool;
+        use haro_core::{HarnessKind, GUEST_GROUP_ID};
+
+        struct TrackedAdapter {
+            kind: ChannelKind,
+            online: Arc<AtomicBool>,
+            stopped: Arc<AtomicUsize>,
+            last_proactive_target: Arc<Mutex<Option<String>>>,
+        }
+
+        #[async_trait]
+        impl ChannelAdapter for TrackedAdapter {
+            fn kind(&self) -> ChannelKind {
+                self.kind
+            }
+            fn is_online(&self) -> bool {
+                self.online.load(Ordering::SeqCst)
+            }
+            async fn start_bot(&self, _bot: BotProfile, _on_inbound: InboundCallback) -> Result<()> {
+                Ok(())
+            }
+            async fn stop(&self) {
+                self.online.store(false, Ordering::SeqCst);
+                self.stopped.fetch_add(1, Ordering::SeqCst);
+            }
+            async fn send_reply(&self, _: &str, _: ChatType, _: &str, _: &str) -> bool {
+                true
+            }
+            async fn send_proactive_checked(&self, chat_id: &str, _text: &str) -> Result<()> {
+                *self.last_proactive_target.lock().unwrap() = Some(chat_id.to_string());
+                Ok(())
+            }
+        }
+
+        let mgr = ChannelManager::new();
+        let wecom_stopped = Arc::new(AtomicUsize::new(0));
+        let kook_stopped = Arc::new(AtomicUsize::new(0));
+        let kook_target = Arc::new(Mutex::new(None));
+
+        let wecom = Arc::new(TrackedAdapter {
+            kind: ChannelKind::WeCom,
+            online: Arc::new(AtomicBool::new(true)),
+            stopped: wecom_stopped.clone(),
+            last_proactive_target: Arc::new(Mutex::new(None)),
+        });
+        let kook = Arc::new(TrackedAdapter {
+            kind: ChannelKind::Kook,
+            online: Arc::new(AtomicBool::new(true)),
+            stopped: kook_stopped.clone(),
+            last_proactive_target: kook_target.clone(),
+        });
+
+        mgr.register_channel_adapter("bot-main:ch_primary", Some("dm:wo_owner"), wecom);
+        mgr.register_channel_adapter("bot-main:ch_kook_1", Some("group:kook_9988"), kook);
+        mgr.active_configs.lock().unwrap().insert(
+            "bot-main:ch_primary".into(),
+            (ChannelKind::WeCom, true, "aib_1".into(), "sec_1".into(), String::new()),
+        );
+        mgr.active_configs.lock().unwrap().insert(
+            "bot-main:ch_kook_1".into(),
+            (ChannelKind::Kook, true, String::new(), "1/kook==".into(), String::new()),
+        );
+
+        // 删除 ch_primary，仅保留未变更的 ch_kook_1
+        let updated_bot = BotProfile {
+            id: "bot-main".into(),
+            name: "主机器人".into(),
+            channel: ChannelKind::Kook,
+            enabled: true,
+            app_id: String::new(),
+            secret: "1/kook==".into(),
+            owner_user_ids: vec![],
+            orchestrator_harness: HarnessKind::Antigravity,
+            orchestrator_model: None,
+            orchestrator_reasoning_effort: None,
+            workspace_root: String::new(),
+            orchestrator_workspace: String::new(),
+            default_worker_harness: HarnessKind::Codex,
+            default_worker_model: None,
+            default_worker_reasoning_effort: None,
+            tasks_workspace_root: String::new(),
+            repositories_root: String::new(),
+            routing_rules: vec![],
+            channels: vec![BotChannelConfig {
+                id: "ch_kook_1".into(),
+                name: "KOOK".into(),
+                channel: ChannelKind::Kook,
+                enabled: true,
+                app_id: String::new(),
+                secret: "1/kook==".into(),
+                proxy_url: String::new(),
+                bot_username: String::new(),
+                default_permission_group_id: GUEST_GROUP_ID.into(),
+                window_configs: vec![],
+            }],
+            channels_initialized: true,
+            permission_groups: vec![],
+        };
+
+        let noop_cb: InboundCallback = Arc::new(|_| {});
+        mgr.reload_bot(&updated_bot, noop_cb).await;
+
+        // 已删除的企微连接必须被停止且从路由中清除，保留的 KOOK 连接零中断
+        assert_eq!(wecom_stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(kook_stopped.load(Ordering::SeqCst), 0);
+        assert!(mgr.exact_adapter("bot-main", "ch_primary", ChannelKind::WeCom).is_none());
+        assert!(mgr.exact_adapter("bot-main", "ch_kook_1", ChannelKind::Kook).is_some());
+        assert!(mgr.session_bot_id("dm:wo_owner").is_none());
+
+        // KOOK 群聊主动发信必须透传 group:kook_9988 前缀以便路由到 message/create
+        mgr.send_proactive_checked("group:kook_9988", "kook_9988", "测试群聊推送")
+            .await
+            .unwrap();
+        assert_eq!(
+            kook_target.lock().unwrap().as_deref(),
+            Some("group:kook_9988")
+        );
     }
 }

@@ -5411,6 +5411,33 @@ textarea {
   height: 14px;
 }
 
+.ch-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--danger, #dc2626);
+  font-size: 12.5px;
+  font-weight: 550;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.ch-delete-btn:hover {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.38);
+}
+
+.ch-delete-btn .btn-icon {
+  width: 14px;
+  height: 14px;
+}
+
 .ch-enable-toggle {
   display: inline-flex;
   align-items: center;

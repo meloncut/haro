@@ -537,7 +537,7 @@ impl BotProfile {
             }
         } else {
             self.channels_initialized = true;
-            // 历史 owner_user_ids 若不在任何渠道窗口配置里，自动补齐到对应渠道（绝不丢失原有主人权限）
+            // 历史 owner_user_ids 若不在任何渠道窗口配置里，仅补齐到同平台渠道（不跨平台误灌入已删渠道的旧账号）
             let existing_owners: HashSet<String> = self
                 .channels
                 .iter()
@@ -553,19 +553,16 @@ impl BotProfile {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::Telegram)
-                        .unwrap_or(0)
                 } else if uid.starts_with("kook_") {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::Kook)
-                        .unwrap_or(0)
                 } else {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::WeCom)
-                        .unwrap_or(0)
                 };
-                if let Some(target_ch) = self.channels.get_mut(target_idx) {
+                if let Some(target_ch) = target_idx.and_then(|idx| self.channels.get_mut(idx)) {
                     target_ch.window_configs.push(ChannelWindowConfig {
                         session_key: format!("dm:{uid}"),
                         reply_mode: None,
@@ -610,6 +607,7 @@ impl BotProfile {
             .channels
             .iter()
             .find(|c| c.channel == ChannelKind::WeCom && c.enabled)
+            .or_else(|| self.channels.iter().find(|c| c.enabled))
             .or_else(|| self.channels.iter().find(|c| c.channel == ChannelKind::WeCom))
             .or_else(|| self.channels.first())
             .cloned()
@@ -755,19 +753,16 @@ impl BotProfile {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::Telegram)
-                        .unwrap_or(0)
                 } else if uid.starts_with("kook_") {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::Kook)
-                        .unwrap_or(0)
                 } else {
                     self.channels
                         .iter()
                         .position(|c| c.channel == ChannelKind::WeCom)
-                        .unwrap_or(0)
                 };
-                if let Some(target_ch) = self.channels.get_mut(target_idx) {
+                if let Some(target_ch) = target_idx.and_then(|idx| self.channels.get_mut(idx)) {
                     target_ch.window_configs.push(ChannelWindowConfig {
                         session_key: format!("dm:{uid}"),
                         reply_mode: None,
@@ -1775,7 +1770,7 @@ impl AppSettings {
         }
     }
 
-    /// 返回当前生效的主企微机器人档案（优先已启用企微 -> 任意企微 -> 首个机器人 -> 默认档案）。
+    /// 返回当前生效的主机器人档案（优先已启用企微 -> 任意已启用机器人 -> 任意企微 -> 首个机器人 -> 默认档案）。
     pub fn primary_bot_profile(&self) -> BotProfile {
         let mut cloned = self.clone();
         cloned.ensure_bots();
@@ -1783,6 +1778,7 @@ impl AppSettings {
             .bots
             .iter()
             .find(|b| b.channel == ChannelKind::WeCom && b.enabled)
+            .or_else(|| cloned.bots.iter().find(|b| b.enabled))
             .or_else(|| cloned.bots.iter().find(|b| b.channel == ChannelKind::WeCom))
             .or_else(|| cloned.bots.first())
             .cloned()
@@ -1814,12 +1810,13 @@ impl AppSettings {
         "数字员工".into()
     }
 
-    /// 将当前启用的企微主机器人档案同步回核心运行时字段。
+    /// 将当前生效主机器人档案同步回核心运行时字段，并清理已删除渠道的旧版顶层兼容字段与残留凭证。
     pub fn sync_runtime_from_primary_bot(&mut self) {
         let primary = self
             .bots
             .iter()
             .find(|b| b.channel == ChannelKind::WeCom && b.enabled)
+            .or_else(|| self.bots.iter().find(|b| b.enabled))
             .or_else(|| self.bots.iter().find(|b| b.channel == ChannelKind::WeCom))
             .or_else(|| self.bots.first())
             .cloned();
@@ -1866,6 +1863,53 @@ impl AppSettings {
                 self.channels.wecom.bot_id.clear();
                 self.channels.wecom.secret.clear();
             }
+        } else {
+            self.channels.wecom.enabled = false;
+            self.channels.wecom.bot_id.clear();
+            self.channels.wecom.secret.clear();
+        }
+
+        // 同步/清理其余平台的旧版顶层兼容字段，防止已删除渠道的凭证残留在 state.db 或 config.json 快照中
+        let find_any = |kind: ChannelKind| -> Option<&BotChannelConfig> {
+            self.bots
+                .iter()
+                .flat_map(|b| b.channels.iter())
+                .find(|c| c.channel == kind && c.enabled)
+                .or_else(|| {
+                    self.bots
+                        .iter()
+                        .flat_map(|b| b.channels.iter())
+                        .find(|c| c.channel == kind)
+                })
+        };
+        if let Some(tg) = find_any(ChannelKind::Telegram).cloned() {
+            self.channels.telegram.enabled = tg.enabled;
+            self.channels.telegram.bot_token = tg.secret;
+            self.channels.telegram.proxy_url = tg.proxy_url;
+            self.channels.telegram.bot_username = tg.bot_username;
+        } else {
+            self.channels.telegram = TelegramConfig::default();
+        }
+        if let Some(kook) = find_any(ChannelKind::Kook).cloned() {
+            self.channels.kook.enabled = kook.enabled;
+            self.channels.kook.bot_token = kook.secret;
+            self.channels.kook.bot_username = kook.bot_username;
+        } else {
+            self.channels.kook = KookConfig::default();
+        }
+        if let Some(fs) = find_any(ChannelKind::Feishu).cloned() {
+            self.channels.feishu.enabled = fs.enabled;
+            self.channels.feishu.app_id = fs.app_id;
+            self.channels.feishu.app_secret = fs.secret;
+        } else {
+            self.channels.feishu = FeishuConfig::default();
+        }
+        if let Some(dt) = find_any(ChannelKind::DingTalk).cloned() {
+            self.channels.dingtalk.enabled = dt.enabled;
+            self.channels.dingtalk.client_id = dt.app_id;
+            self.channels.dingtalk.client_secret = dt.secret;
+        } else {
+            self.channels.dingtalk = DingTalkConfig::default();
         }
     }
     pub fn is_primary_bot_id(&self, bot_id: &str) -> bool {
@@ -3360,5 +3404,158 @@ mod tests {
         assert_eq!(legacy.bots.len(), 1);
         assert_eq!(legacy.bots[0].id, "bot-wecom-main");
         assert_eq!(legacy.bots[0].channels[0].app_id, "aib_legacy_01");
+    }
+
+    #[test]
+    fn deleting_primary_wecom_channel_clears_legacy_fields_and_never_resurrects_on_reload() {
+        let mut settings = AppSettings::default();
+        settings.channels.wecom.enabled = true;
+        settings.channels.wecom.bot_id = "aib_old_wecom".into();
+        settings.channels.wecom.secret = "sec_old_wecom".into();
+        settings.owner_user_ids = vec!["wo_old_owner".into()];
+        settings.ensure_bots();
+        assert_eq!(settings.bots[0].channels.len(), 1);
+        assert_eq!(settings.bots[0].channels[0].id, PRIMARY_CHANNEL_ID);
+
+        // 添加 KOOK 渠道，并配置 KOOK 主人
+        settings.bots[0].channels.push(BotChannelConfig {
+            id: "ch_kook_1".into(),
+            name: "KOOK · 个人中枢".into(),
+            channel: ChannelKind::Kook,
+            enabled: true,
+            app_id: String::new(),
+            secret: "1/kook-token==".into(),
+            proxy_url: String::new(),
+            bot_username: "Haro#8888".into(),
+            default_permission_group_id: GUEST_GROUP_ID.into(),
+            window_configs: vec![ChannelWindowConfig {
+                session_key: "dm:kook_3597329697".into(),
+                reply_mode: Some(ReplyMode::Auto),
+                permission_group_id: Some(SUPER_ADMIN_GROUP_ID.into()),
+            }],
+        });
+        settings.bots[0]
+            .validate_and_normalize_channels_and_permissions()
+            .unwrap();
+        settings.sync_runtime_from_primary_bot();
+
+        // 场景一：删除原主企微渠道 ch_primary，仅保留 KOOK 渠道
+        settings.bots[0]
+            .channels
+            .retain(|c| c.id != PRIMARY_CHANNEL_ID);
+        settings.bots[0].channels_initialized = true;
+        settings.bots[0]
+            .validate_and_normalize_channels_and_permissions()
+            .unwrap();
+        settings.sync_runtime_from_primary_bot();
+
+        // 模拟落盘后重新加载并归一化，企微渠道绝不复活
+        let serialized = serde_json::to_string(&settings).unwrap();
+        let mut reloaded: AppSettings = serde_json::from_str(&serialized).unwrap();
+        reloaded.normalize_bots_preserving_empty();
+
+        let bot = &reloaded.bots[0];
+        assert!(bot.channels_initialized);
+        assert_eq!(bot.channels.len(), 1);
+        assert_eq!(bot.channels[0].id, "ch_kook_1");
+        assert_eq!(bot.channels[0].channel, ChannelKind::Kook);
+        assert_eq!(bot.channel, ChannelKind::Kook);
+        assert!(bot.enabled);
+        assert!(bot.app_id.is_empty());
+        assert_eq!(bot.owner_user_ids, vec!["kook_3597329697".to_string()]);
+        // 已删企微渠道的旧主人不能污染 KOOK 窗口配置
+        assert!(
+            !bot.channels[0]
+                .window_configs
+                .iter()
+                .any(|w| w.session_key == "dm:wo_old_owner")
+        );
+        // 旧版顶层企微配置已彻底清空
+        assert!(!reloaded.channels.wecom.enabled);
+        assert!(reloaded.channels.wecom.bot_id.is_empty());
+        assert!(reloaded.channels.wecom.secret.is_empty());
+        assert!(reloaded.channels.kook.enabled);
+
+        // 场景二：继续删除最后一个 KOOK 渠道，即使请求体残留脏顶层字段，保存校验后彻底清空且重载不得复活 ch_primary
+        reloaded.bots[0].channels.clear();
+        reloaded.bots[0].app_id = "stale_app_id".into();
+        reloaded.bots[0].secret = "stale_secret".into();
+        reloaded.bots[0].owner_user_ids = vec!["kook_3597329697".into()];
+        reloaded.bots[0].channels_initialized = true;
+        reloaded.bots[0]
+            .validate_and_normalize_channels_and_permissions()
+            .unwrap();
+        reloaded.sync_runtime_from_primary_bot();
+
+        let serialized_empty = serde_json::to_string(&reloaded).unwrap();
+        let mut reloaded_empty: AppSettings = serde_json::from_str(&serialized_empty).unwrap();
+        reloaded_empty.normalize_bots_preserving_empty();
+
+        let empty_bot = &reloaded_empty.bots[0];
+        assert!(empty_bot.channels_initialized);
+        assert!(empty_bot.channels.is_empty());
+        assert!(empty_bot.enabled);
+        assert!(empty_bot.app_id.is_empty());
+        assert!(empty_bot.secret.is_empty());
+        assert!(empty_bot.owner_user_ids.is_empty());
+        assert!(!reloaded_empty.channels.wecom.enabled);
+        assert!(reloaded_empty.channels.wecom.bot_id.is_empty());
+        assert!(!reloaded_empty.channels.kook.enabled);
+        assert!(reloaded_empty.channels.kook.bot_token.is_empty());
+    }
+
+    #[test]
+    fn disabled_wecom_with_enabled_kook_keeps_bot_enabled() {
+        let mut bot = BotProfile {
+            id: "bot-mixed".into(),
+            name: "混排机器人".into(),
+            channel: ChannelKind::WeCom,
+            enabled: false,
+            app_id: String::new(),
+            secret: String::new(),
+            owner_user_ids: vec![],
+            orchestrator_harness: HarnessKind::Antigravity,
+            orchestrator_model: None,
+            orchestrator_reasoning_effort: None,
+            workspace_root: String::new(),
+            orchestrator_workspace: String::new(),
+            default_worker_harness: HarnessKind::Codex,
+            default_worker_model: None,
+            default_worker_reasoning_effort: None,
+            tasks_workspace_root: String::new(),
+            repositories_root: String::new(),
+            routing_rules: vec![],
+            channels: vec![
+                BotChannelConfig {
+                    id: PRIMARY_CHANNEL_ID.into(),
+                    name: "企微".into(),
+                    channel: ChannelKind::WeCom,
+                    enabled: false,
+                    app_id: "aib_disabled".into(),
+                    secret: "sec_disabled".into(),
+                    proxy_url: String::new(),
+                    bot_username: String::new(),
+                    default_permission_group_id: GUEST_GROUP_ID.into(),
+                    window_configs: vec![],
+                },
+                BotChannelConfig {
+                    id: "ch_kook_1".into(),
+                    name: "KOOK".into(),
+                    channel: ChannelKind::Kook,
+                    enabled: true,
+                    app_id: String::new(),
+                    secret: "1/kook==".into(),
+                    proxy_url: String::new(),
+                    bot_username: String::new(),
+                    default_permission_group_id: GUEST_GROUP_ID.into(),
+                    window_configs: vec![],
+                },
+            ],
+            channels_initialized: true,
+            permission_groups: vec![],
+        };
+        bot.validate_and_normalize_channels_and_permissions().unwrap();
+        assert!(bot.enabled);
+        assert_eq!(bot.channel, ChannelKind::Kook);
     }
 }
