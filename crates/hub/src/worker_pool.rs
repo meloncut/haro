@@ -1483,6 +1483,12 @@ impl WorkerPool {
                 model: worker_model,
                 reasoning_effort: worker_effort,
                 project_id: self.resolve_worker_project_id(&task, settings),
+                default_project: self.resolve_worker_tasks_root(&task, settings).map(|root_dir| {
+                    haro_harness::DefaultProjectSpec {
+                        name: haro_harness::antigravity::DEFAULT_TASKS_PROJECT_NAME.into(),
+                        root_dir,
+                    }
+                }),
                 tags: vec!["wecom-worker".into(), task.task_id.clone()],
                 readonly_sandbox,
                 turn_token: None,

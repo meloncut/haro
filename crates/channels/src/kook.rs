@@ -13,7 +13,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{info, warn};
-use haro_core::{BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage};
+use haro_core::{
+    BotChannelConfig, BotProfile, ChannelKind, ChatType, InboundMessage, IncomingImage,
+};
 
 pub const DEFAULT_KOOK_API_BASE: &str = "https://www.kookapp.cn/api/v3";
 /// KOOK KMarkdown 单条消息上限约 5000 字符，预留余量在 4500 字符安全分段。
@@ -105,6 +107,10 @@ pub struct KookEventExtra {
     pub mention_here: bool,
     #[serde(default)]
     pub author: Option<KookAuthor>,
+    #[serde(default)]
+    pub quote: Option<Value>,
+    #[serde(default)]
+    pub attachments: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -297,6 +303,295 @@ pub fn strip_kook_bot_mention(content: &str, bot_id: &str) -> String {
     content.replace(&tag, " ").trim().to_string()
 }
 
+fn push_kook_image_url(
+    images: &mut Vec<IncomingImage>,
+    raw_url: Option<&str>,
+    fallback_url: Option<&str>,
+    quoted: bool,
+) {
+    let picked = raw_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_url.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(url) = picked {
+        images.push(IncomingImage {
+            url: url.to_string(),
+            key: None,
+            quoted,
+        });
+    }
+}
+
+fn extract_kook_card_text_node(
+    node: &Value,
+    bot_id: &str,
+    texts: &mut Vec<String>,
+    images: &mut Vec<IncomingImage>,
+    quoted: bool,
+) {
+    let Some(obj) = node.as_object() else {
+        if let Some(s) = node.as_str() {
+            let cleaned = strip_kook_bot_mention(s, bot_id);
+            if !cleaned.is_empty() {
+                texts.push(cleaned);
+            }
+        }
+        return;
+    };
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "image" => {
+            push_kook_image_url(
+                images,
+                obj.get("src").and_then(Value::as_str),
+                obj.get("fallbackUrl")
+                    .or_else(|| obj.get("fallback_url"))
+                    .and_then(Value::as_str),
+                quoted,
+            );
+        }
+        "paragraph" => {
+            if let Some(fields) = obj.get("fields").and_then(Value::as_array) {
+                for field in fields {
+                    extract_kook_card_text_node(field, bot_id, texts, images, quoted);
+                }
+            }
+        }
+        "plain-text" | "kmarkdown" | "" => {
+            if let Some(raw) = obj.get("content").and_then(Value::as_str) {
+                let cleaned = strip_kook_bot_mention(raw, bot_id);
+                if !cleaned.is_empty() {
+                    texts.push(cleaned);
+                }
+            }
+        }
+        _ => {
+            if let Some(raw) = obj.get("content").and_then(Value::as_str) {
+                let cleaned = strip_kook_bot_mention(raw, bot_id);
+                if !cleaned.is_empty() {
+                    texts.push(cleaned);
+                }
+            }
+        }
+    }
+    if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
+        for el in elements {
+            extract_kook_card_text_node(el, bot_id, texts, images, quoted);
+        }
+    }
+}
+
+fn extract_kook_card_module(
+    module: &Value,
+    bot_id: &str,
+    texts: &mut Vec<String>,
+    images: &mut Vec<IncomingImage>,
+    fallback_summaries: &mut Vec<String>,
+    quoted: bool,
+) {
+    let Some(obj) = module.as_object() else {
+        return;
+    };
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "header" | "section" => {
+            if let Some(text) = obj.get("text") {
+                extract_kook_card_text_node(text, bot_id, texts, images, quoted);
+            }
+            if let Some(accessory) = obj.get("accessory")
+                && accessory.get("type").and_then(Value::as_str) == Some("image")
+            {
+                extract_kook_card_text_node(accessory, bot_id, texts, images, quoted);
+            }
+        }
+        "container" | "image-group" | "context" => {
+            if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
+                for el in elements {
+                    extract_kook_card_text_node(el, bot_id, texts, images, quoted);
+                }
+            }
+        }
+        "image" => {
+            extract_kook_card_text_node(module, bot_id, texts, images, quoted);
+        }
+        "file" | "audio" | "video" => {
+            let title = obj
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let src = obj
+                .get("src")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = match kind {
+                "audio" => "语音",
+                "video" => "视频",
+                _ => "文件",
+            };
+            match (title, src) {
+                (Some(t), Some(u)) => fallback_summaries.push(format!("【{label}】{t} ({u})")),
+                (Some(t), None) => fallback_summaries.push(format!("【{label}】{t}")),
+                (None, Some(u)) => fallback_summaries.push(format!("【{label}】{u}")),
+                (None, None) => {}
+            }
+        }
+        _ => {
+            if let Some(text) = obj.get("text") {
+                extract_kook_card_text_node(text, bot_id, texts, images, quoted);
+            }
+            if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
+                for el in elements {
+                    extract_kook_card_text_node(el, bot_id, texts, images, quoted);
+                }
+            }
+        }
+    }
+}
+
+/// 解析 KOOK CardMessage（`type=10`）中的文本与嵌套图片（兼容 `container` / `image-group` / `section.accessory` / `context` 与图文混排）。
+pub fn parse_kook_card_message(
+    raw_content: &str,
+    bot_id: &str,
+    quoted: bool,
+) -> (String, Vec<IncomingImage>) {
+    let trimmed = raw_content.trim();
+    if trimmed.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+        return (strip_kook_bot_mention(trimmed, bot_id), Vec::new());
+    };
+
+    let cards: Vec<&Value> = match &parsed {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![&parsed],
+        _ => return (strip_kook_bot_mention(trimmed, bot_id), Vec::new()),
+    };
+
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    let mut fallback_summaries = Vec::new();
+    let mut saw_card_structure = false;
+
+    for card in cards {
+        let Some(obj) = card.as_object() else {
+            continue;
+        };
+        if let Some(modules) = obj.get("modules").and_then(Value::as_array) {
+            saw_card_structure = true;
+            for module in modules {
+                extract_kook_card_module(
+                    module,
+                    bot_id,
+                    &mut texts,
+                    &mut images,
+                    &mut fallback_summaries,
+                    quoted,
+                );
+            }
+        } else if obj.get("type").is_some() {
+            saw_card_structure = true;
+            extract_kook_card_module(
+                card,
+                bot_id,
+                &mut texts,
+                &mut images,
+                &mut fallback_summaries,
+                quoted,
+            );
+        }
+    }
+
+    if texts.is_empty() && !fallback_summaries.is_empty() {
+        texts.extend(fallback_summaries);
+    }
+    if texts.is_empty() && !images.is_empty() {
+        return ("【图片】".to_string(), images);
+    }
+    if !texts.is_empty() {
+        return (texts.join("\n"), images);
+    }
+    if saw_card_structure {
+        return (trimmed.to_string(), images);
+    }
+    (trimmed.to_string(), Vec::new())
+}
+
+fn extract_kook_attachment_images(
+    attachments: Option<&Value>,
+    images: &mut Vec<IncomingImage>,
+    quoted: bool,
+) {
+    let Some(att) = attachments else {
+        return;
+    };
+    let items: Vec<&Value> = match att {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![att],
+        _ => return,
+    };
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let is_image = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("image"));
+        if is_image {
+            push_kook_image_url(
+                images,
+                obj.get("url")
+                    .or_else(|| obj.get("src"))
+                    .and_then(Value::as_str),
+                None,
+                quoted,
+            );
+        }
+    }
+}
+
+fn parse_kook_quote(
+    quote: &Value,
+    bot_id: &str,
+    texts: &mut Vec<String>,
+    images: &mut Vec<IncomingImage>,
+) {
+    let Some(obj) = quote.as_object() else {
+        return;
+    };
+    let q_type = obj.get("type").and_then(Value::as_i64).unwrap_or(1);
+    let q_content = obj
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    match q_type {
+        1 | 9 => {
+            let cleaned = strip_kook_bot_mention(q_content, bot_id);
+            if !cleaned.is_empty() {
+                texts.push(format!("【引用消息】{cleaned}"));
+            }
+            extract_kook_attachment_images(obj.get("attachments"), images, true);
+        }
+        2 => {
+            if !q_content.is_empty() {
+                push_kook_image_url(images, Some(q_content), None, true);
+            }
+        }
+        10 => {
+            let (card_text, card_images) = parse_kook_card_message(q_content, bot_id, true);
+            if !card_text.is_empty() && card_text != "【图片】" {
+                texts.push(format!("【引用消息】{card_text}"));
+            }
+            images.extend(card_images);
+        }
+        _ => {}
+    }
+}
+
 /// 将 KOOK Gateway `s=0` 事件解析为统一 `InboundMessage`（忽略系统事件与机器人自身消息）。
 pub fn parse_kook_event(
     data: &KookEventData,
@@ -319,26 +614,43 @@ pub fn parse_kook_event(
         _ => return None,
     };
 
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    if let Some(ref quote) = data.extra.quote {
+        parse_kook_quote(quote, bot_id, &mut texts, &mut images);
+    }
+
     let raw_content = data.content.trim();
-    let content = match data.msg_type {
+    match data.msg_type {
         // 1=文字, 9=KMarkdown
-        1 | 9 => strip_kook_bot_mention(raw_content, bot_id),
+        1 | 9 => {
+            let cleaned = strip_kook_bot_mention(raw_content, bot_id);
+            if !cleaned.is_empty() {
+                texts.push(cleaned);
+            }
+            extract_kook_attachment_images(data.extra.attachments.as_ref(), &mut images, false);
+        }
         // 2=图片（content 为 KOOK CDN 图片 URL）
         2 => {
-            if raw_content.is_empty() {
-                return None;
+            if !raw_content.is_empty() {
+                push_kook_image_url(&mut images, Some(raw_content), None, false);
             }
-            format!("【图片】{raw_content}")
         }
-        // 10=卡片消息：保留原始摘要或文本
+        // 10=卡片消息：解析文本与嵌套图片（兼容单图、多图及图文混排）
         10 => {
-            if raw_content.is_empty() {
-                return None;
+            let (card_text, card_images) = parse_kook_card_message(raw_content, bot_id, false);
+            if !card_text.is_empty() && !(card_text == "【图片】" && !texts.is_empty()) {
+                texts.push(card_text);
             }
-            raw_content.to_string()
+            images.extend(card_images);
         }
         _ => return None,
-    };
+    }
+
+    if texts.is_empty() && !images.is_empty() {
+        texts.push("【图片】".into());
+    }
+    let content = texts.join("\n");
     if content.is_empty() {
         return None;
     }
@@ -401,7 +713,7 @@ pub fn parse_kook_event(
         content,
         is_mentioned,
         explicit_trust_tier: None,
-        images: Vec::new(),
+        images,
         direct_sent_ms,
     })
 }
@@ -1149,6 +1461,155 @@ mod tests {
         assert_eq!(parse_kook_target_id("dm:kook_12345").unwrap(), "12345");
         assert_eq!(parse_kook_target_id("group:kook_998877").unwrap(), "998877");
         assert!(parse_kook_target_id("   ").is_err());
+    }
+
+    #[test]
+    fn parses_kook_plain_image_and_card_single_multi_mixed_and_quote() {
+        // 1. 普通图片消息 (msg_type = 2)
+        let img_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 2,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "https://img.kookapp.cn/assets/2026-12/27/plain.png".into(),
+            msg_id: "m-img-1".into(),
+            msg_timestamp: 1798365800000,
+            extra: KookEventExtra::default(),
+        };
+        let plain_img = parse_kook_event(&img_ev, "bot_100").expect("plain image must parse");
+        assert_eq!(plain_img.content, "【图片】");
+        assert_eq!(plain_img.images.len(), 1);
+        assert_eq!(
+            plain_img.images[0].url,
+            "https://img.kookapp.cn/assets/2026-12/27/plain.png"
+        );
+        assert!(!plain_img.images[0].quoted);
+
+        // 2. 真实 KOOK CardMessage 单图 (container -> image)
+        let real_card = r#"[{"theme":"invisible","color":"","size":"lg","expand":false,"modules":[{"type":"container","elements":[{"type":"image","src":"https:\/\/img.kookapp.cn\/assets\/2026-12\/27\/hIBf68Ft9T0vz0le.png","alt":"","size":"lg","circle":false,"title":"","fallbackUrl":"","width":1151,"height":770,"fileSize":163340,"elements":[]}]}],"type":"card"}]"#;
+        let card_single_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 10,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: real_card.into(),
+            msg_id: "m-card-1".into(),
+            msg_timestamp: 1798365801000,
+            extra: KookEventExtra::default(),
+        };
+        let card_single =
+            parse_kook_event(&card_single_ev, "bot_100").expect("card single image must parse");
+        assert_eq!(card_single.content, "【图片】");
+        assert_eq!(card_single.images.len(), 1);
+        assert_eq!(
+            card_single.images[0].url,
+            "https://img.kookapp.cn/assets/2026-12/27/hIBf68Ft9T0vz0le.png"
+        );
+
+        // 3. CardMessage 多图 (image-group + container + fallbackUrl)
+        let multi_card = json!([{
+            "type": "card",
+            "modules": [
+                {
+                    "type": "image-group",
+                    "elements": [
+                        { "type": "image", "src": "https://img.kookapp.cn/assets/a.png" },
+                        { "type": "image", "src": "", "fallbackUrl": "https://img.kookapp.cn/assets/b.jpg" }
+                    ]
+                },
+                {
+                    "type": "container",
+                    "elements": [
+                        { "type": "image", "src": "https://img.kookapp.cn/assets/c.webp" }
+                    ]
+                }
+            ]
+        }])
+        .to_string();
+        let (multi_text, multi_imgs) = parse_kook_card_message(&multi_card, "bot_100", false);
+        assert_eq!(multi_text, "【图片】");
+        assert_eq!(multi_imgs.len(), 3);
+        assert_eq!(multi_imgs[0].url, "https://img.kookapp.cn/assets/a.png");
+        assert_eq!(multi_imgs[1].url, "https://img.kookapp.cn/assets/b.jpg");
+        assert_eq!(multi_imgs[2].url, "https://img.kookapp.cn/assets/c.webp");
+
+        // 4. CardMessage 图文混排 (header + section + accessory image + context + container image)
+        let mixed_card = json!([{
+            "type": "card",
+            "modules": [
+                { "type": "header", "text": { "type": "plain-text", "content": "报错截图汇总" } },
+                {
+                    "type": "section",
+                    "text": { "type": "kmarkdown", "content": "(met)bot_100(met) 帮我看看这两张图" },
+                    "accessory": { "type": "image", "src": "https://img.kookapp.cn/assets/thumb.png" }
+                },
+                {
+                    "type": "container",
+                    "elements": [
+                        { "type": "image", "src": "https://img.kookapp.cn/assets/detail.png" }
+                    ]
+                },
+                {
+                    "type": "context",
+                    "elements": [
+                        { "type": "plain-text", "content": "来自 Windows 客户端" }
+                    ]
+                }
+            ]
+        }])
+        .to_string();
+        let mixed_ev = KookEventData {
+            channel_type: "GROUP".into(),
+            msg_type: 10,
+            target_id: "888".into(),
+            author_id: "3597329697".into(),
+            content: mixed_card,
+            msg_id: "m-card-mixed".into(),
+            msg_timestamp: 1798365802000,
+            extra: KookEventExtra {
+                mention: vec!["bot_100".into()],
+                ..Default::default()
+            },
+        };
+        let mixed = parse_kook_event(&mixed_ev, "bot_100").expect("mixed card must parse");
+        assert_eq!(
+            mixed.content,
+            "报错截图汇总\n帮我看看这两张图\n来自 Windows 客户端"
+        );
+        assert_eq!(mixed.images.len(), 2);
+        assert_eq!(mixed.images[0].url, "https://img.kookapp.cn/assets/thumb.png");
+        assert_eq!(mixed.images[1].url, "https://img.kookapp.cn/assets/detail.png");
+
+        // 5. 引用卡片图片 + 当前纯文本回复
+        let quote_ev = KookEventData {
+            channel_type: "PERSON".into(),
+            msg_type: 9,
+            target_id: "bot_100".into(),
+            author_id: "3597329697".into(),
+            content: "这张图有问题".into(),
+            msg_id: "m-quote-1".into(),
+            msg_timestamp: 1798365803000,
+            extra: KookEventExtra {
+                quote: Some(json!({
+                    "type": 10,
+                    "content": real_card
+                })),
+                ..Default::default()
+            },
+        };
+        let quoted_msg = parse_kook_event(&quote_ev, "bot_100").expect("quoted image must parse");
+        assert_eq!(quoted_msg.content, "这张图有问题");
+        assert_eq!(quoted_msg.images.len(), 1);
+        assert!(quoted_msg.images[0].quoted);
+        assert_eq!(
+            quoted_msg.images[0].url,
+            "https://img.kookapp.cn/assets/2026-12/27/hIBf68Ft9T0vz0le.png"
+        );
+
+        // 6. 非法 JSON 卡片兜底保留原始文本
+        let (fallback_text, fallback_imgs) = parse_kook_card_message("not-json-card", "bot_100", false);
+        assert_eq!(fallback_text, "not-json-card");
+        assert!(fallback_imgs.is_empty());
     }
 
     #[tokio::test]

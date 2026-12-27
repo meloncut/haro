@@ -1451,12 +1451,20 @@ mod tests {
             r1.project_id.as_deref(),
             Some("aaa46518-d49b-4180-8525-1277b5aa7f1f")
         );
+        assert_eq!(
+            r1.default_project.as_ref().map(|p| (p.name.as_str(), p.root_dir.as_path())),
+            Some(("企微任务会话", tasks_root.as_path()))
+        );
 
         let r2 = by_title("修业务仓");
         assert_eq!(r2.workspace_path, biz_repo);
         assert_eq!(
             r2.project_id.as_deref(),
             Some("aaa46518-d49b-4180-8525-1277b5aa7f1f")
+        );
+        assert_eq!(
+            r2.default_project.as_ref().map(|p| (p.name.as_str(), p.root_dir.as_path())),
+            Some(("企微任务会话", tasks_root.as_path()))
         );
 
         let r3 = by_title("中枢自迭代");
@@ -1986,6 +1994,10 @@ mod tests {
             assert_eq!(
                 reqs[0].project_id.as_deref(),
                 Some("7be9cacd-3593-4029-9f9a-47fadc6fc148")
+            );
+            assert_eq!(
+                reqs[0].default_project.as_ref().map(|p| p.name.as_str()),
+                Some("企微总管会话")
             );
         }
 

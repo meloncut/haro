@@ -64,18 +64,84 @@ pub(crate) fn parse(body: &Value) -> (String, Vec<IncomingImage>) {
     (texts.join("\n"), images)
 }
 
-fn checked_url(raw: &str) -> Result<Url> {
+pub const INCOMING_IMAGE_SUBDIRS: &[&str] = &["wecom-images", "kook-images"];
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    let d = domain.to_ascii_lowercase();
+    h == d || h.ends_with(&format!(".{d}"))
+}
+
+fn checked_url_for_channel(channel: &str, raw: &str) -> Result<Url> {
     let u = Url::parse(raw).map_err(|_| "图片地址缺失或无效")?;
     let host = u.domain().unwrap_or_default();
     if u.scheme() != "https"
         || u.port().is_some()
         || !u.username().is_empty()
         || u.password().is_some()
-        || !(host.ends_with(".qpic.cn") || host.ends_with(".weixin.qq.com"))
     {
-        return Err("图片地址不在企微信任范围");
+        return Err(if channel == "kook" {
+            "图片地址不在 KOOK 信任范围"
+        } else {
+            "图片地址不在企微信任范围"
+        });
+    }
+    let trusted = if channel == "kook" {
+        host_matches_domain(host, "kookapp.cn") || host_matches_domain(host, "kaiheila.cn")
+    } else {
+        host.ends_with(".qpic.cn") || host.ends_with(".weixin.qq.com")
+    };
+    if !trusted {
+        return Err(if channel == "kook" {
+            "图片地址不在 KOOK 信任范围"
+        } else {
+            "图片地址不在企微信任范围"
+        });
     }
     Ok(u)
+}
+
+#[cfg(test)]
+fn checked_url(raw: &str) -> Result<Url> {
+    checked_url_for_channel("wecom", raw)
+}
+
+fn display_local_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                return rest.to_string();
+            }
+        }
+    }
+    raw.into_owned()
+}
+
+fn incoming_subdir_for_channel(channel: &str) -> &'static str {
+    if channel == "kook" {
+        "kook-images"
+    } else {
+        "wecom-images"
+    }
+}
+
+/// 校验给定路径是否为 Haro 托管的入站缓存图片（严格限定在 `data_dir/{wecom-images,kook-images}` 之内）。
+pub fn is_managed_incoming_image_path(path: &Path, data_dir: &Path) -> bool {
+    let Ok(canon_file) = fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(canon_data) = fs::canonicalize(data_dir) else {
+        return false;
+    };
+    INCOMING_IMAGE_SUBDIRS.iter().any(|sub| {
+        let dir = canon_data.join(sub);
+        fs::canonicalize(&dir)
+            .map(|canon_dir| canon_file.starts_with(&canon_dir))
+            .unwrap_or(false)
+    })
 }
 
 async fn download(client: &Client, url: Url) -> Result<Vec<u8>> {
@@ -128,7 +194,12 @@ fn decode(data: &mut Vec<u8>, key: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn save(root: &Path, mut data: Vec<u8>, key: Option<&str>) -> Result<Value> {
+fn save_in_subdir(
+    root: &Path,
+    subdir: &str,
+    mut data: Vec<u8>,
+    key: Option<&str>,
+) -> Result<Value> {
     decode(&mut data, key)?;
     let format = detect_image_format(&data).ok_or(INVALID)?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&data))
@@ -141,7 +212,8 @@ fn save(root: &Path, mut data: Vec<u8>, key: Option<&str>) -> Result<Value> {
     reader.limits(limits);
     reader.decode().map_err(|_| INVALID)?;
     let root = root.canonicalize().map_err(|_| SAVE)?;
-    let dir = root.join("wecom-images");
+    let dir = root.join(subdir);
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -172,19 +244,29 @@ fn save(root: &Path, mut data: Vec<u8>, key: Option<&str>) -> Result<Value> {
         let _ = fs::remove_file(path);
         return Err(SAVE);
     }
-    Ok(json!({"path":path,"bytes":data.len(),"mime":format.mime_type()}))
+    Ok(json!({
+        "path": display_local_path(&path),
+        "bytes": data.len(),
+        "mime": format.mime_type()
+    }))
+}
+
+#[cfg(test)]
+fn save(root: &Path, data: Vec<u8>, key: Option<&str>) -> Result<Value> {
+    save_in_subdir(root, "wecom-images", data, key)
 }
 
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 
 async fn one(
+    channel: &str,
     client: &Result<Client>,
     img: &IncomingImage,
     root: Option<PathBuf>,
     deadline: tokio::time::Instant,
 ) -> Result<Value> {
     let root = root.ok_or(SAVE)?;
-    let url = checked_url(&img.url)?;
+    let url = checked_url_for_channel(channel, &img.url)?;
     let (permit, data) = tokio::time::timeout_at(deadline, async {
         let permit = SLOTS.acquire().await.map_err(|_| "图片处理繁忙")?;
         let data = download(client.as_ref().map_err(|_| "无法启动图片下载")?, url).await?;
@@ -193,9 +275,10 @@ async fn one(
     .await
     .map_err(|_| "本轮图片下载超时")??;
     let key = img.key.clone();
+    let subdir = incoming_subdir_for_channel(channel);
     tokio::task::spawn_blocking(move || {
         let _guard = permit;
-        save(&root, data, key.as_deref())
+        save_in_subdir(&root, subdir, data, key.as_deref())
     })
     .await
     .map_err(|_| "图片处理失败")?
@@ -212,6 +295,14 @@ impl Receipt {
 }
 
 pub async fn receive(images: &[IncomingImage], root: Option<PathBuf>) -> Receipt {
+    receive_for_channel("wecom", images, root).await
+}
+
+pub async fn receive_for_channel(
+    channel: &str,
+    images: &[IncomingImage],
+    root: Option<PathBuf>,
+) -> Receipt {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -223,7 +314,7 @@ pub async fn receive(images: &[IncomingImage], root: Option<PathBuf>) -> Receipt
         let mut item = if tokio::time::Instant::now() >= deadline {
             json!({"error":"本轮图片下载超时"})
         } else {
-            one(&client, img, root.clone(), deadline)
+            one(channel, &client, img, root.clone(), deadline)
                 .await
                 .unwrap_or_else(|e| json!({"error":e}))
         };
@@ -323,15 +414,20 @@ mod tests {
             .unwrap()
             .encrypt_padded_mut::<NoPadding>(&mut encrypted, size)
             .unwrap();
+        let root_display = PathBuf::from(display_local_path(&root.canonicalize().unwrap()));
         for item in [
             save(&root, bytes.clone(), None),
             save(&root, encrypted.clone(), Some(&STANDARD.encode(key))),
             save(&root, encrypted.clone(), Some(&STANDARD_NO_PAD.encode(key))),
         ] {
             let meta = item.unwrap();
-            let path = Path::new(meta["path"].as_str().unwrap());
-            assert!(path.is_absolute() && path.starts_with(root.canonicalize().unwrap()));
+            let raw_path = meta["path"].as_str().unwrap();
+            #[cfg(windows)]
+            assert!(!raw_path.starts_with(r"\\?\"), "must strip verbatim prefix: {raw_path}");
+            let path = Path::new(raw_path);
+            assert!(path.is_absolute() && path.starts_with(&root_display));
             assert_eq!(fs::read(path).unwrap(), bytes);
+            assert!(is_managed_incoming_image_path(path, &root));
         }
         assert_eq!(save(&root, encrypted, Some("bad")), Err(DECRYPT));
         assert_eq!(save(&root, bytes[..16].to_vec(), None), Err(INVALID));
@@ -372,6 +468,34 @@ mod tests {
             assert!(checked_url(url).is_err())
         }
         assert!(checked_url("https://wework.qpic.cn/p").is_ok());
+        assert!(checked_url_for_channel("kook", "https://img.kookapp.cn/assets/2026-12/27/a.png").is_ok());
+        assert!(checked_url_for_channel("kook", "https://img.kaiheila.cn/assets/a.jpg").is_ok());
+        for bad_kook in [
+            "http://img.kookapp.cn/assets/a.png",
+            "https://127.0.0.1/a.png",
+            "https://img.kookapp.cn.evil.com/a.png",
+            "https://evil-kookapp.cn/a.png",
+            "https://wework.qpic.cn/a.png",
+            "https://img.kookapp.cn:8443/a.png",
+        ] {
+            assert!(
+                checked_url_for_channel("kook", bad_kook).is_err(),
+                "must reject untrusted KOOK url: {bad_kook}"
+            );
+        }
+        assert!(checked_url_for_channel("wecom", "https://img.kookapp.cn/assets/a.png").is_err());
+
+        // 验证 KOOK 本地子目录保存与托管路径白名单判定
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let saved = save_in_subdir(&root, "kook-images", png(), None).unwrap();
+        let saved_path = Path::new(saved["path"].as_str().unwrap());
+        assert!(saved_path.to_string_lossy().contains("kook-images"));
+        assert!(is_managed_incoming_image_path(saved_path, &root));
+        let outside = root.join("config.json");
+        fs::write(&outside, "{}").unwrap();
+        assert!(!is_managed_incoming_image_path(&outside, &root));
+        let _ = fs::remove_dir_all(root);
         assert_eq!(
             mocked(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n".to_vec()).await,
             Err(TOO_BIG)

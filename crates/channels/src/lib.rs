@@ -7,8 +7,9 @@ pub mod wecom;
 
 pub use contacts::WeComDirectoryClient;
 pub use kook::{
-    parse_kook_event, parse_kook_target_id, redact_kook_secret, split_kook_message,
-    verify_kook_bot_token, KookBotIdentity, KookChannel, MAX_KOOK_MESSAGE_CHARS,
+    parse_kook_card_message, parse_kook_event, parse_kook_target_id, redact_kook_secret,
+    split_kook_message, verify_kook_bot_token, KookBotIdentity, KookChannel,
+    MAX_KOOK_MESSAGE_CHARS,
 };
 pub use media::{
     detect_image_format, md5_hex, validate_image_path_and_load, ImageFormat, ValidatedImage,

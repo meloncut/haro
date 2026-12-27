@@ -2705,6 +2705,29 @@ textarea {
   margin-top: 0;
 }
 
+.msg-image-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.msg-image-list:first-child {
+  margin-top: 0;
+}
+
+.msg-image-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.msg-image-caption {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 /* ---------- 独立「消息流水」按天日历索引 + 气泡时间线（#45 极简两栏布局） ---------- */
 .messages-workbench {
   display: grid;

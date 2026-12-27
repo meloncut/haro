@@ -782,6 +782,7 @@ mod tests {
             model: None,
             reasoning_effort: None,
             project_id: None,
+            default_project: None,
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,

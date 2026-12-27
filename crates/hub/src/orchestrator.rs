@@ -798,7 +798,7 @@ impl Orchestrator {
                 return json!({"status": "duplicate_ignored", "session_key": session_key});
             }
             let root = self.memory.memory_path().parent().map(PathBuf::from);
-            Some(haro_channels::incoming::receive(&msg.images, root).await)
+            Some(haro_channels::incoming::receive_for_channel(&msg.channel, &msg.images, root).await)
         };
         let settings = self.settings();
         if let Some(raw_bid) = msg.bot_id.as_deref() {
@@ -1730,6 +1730,10 @@ impl Orchestrator {
             model: orch_model,
             reasoning_effort: orch_effort,
             project_id: self.resolve_orchestrator_project_id(bot, settings),
+            default_project: Some(haro_harness::DefaultProjectSpec {
+                name: haro_harness::antigravity::DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
+                root_dir: PathBuf::from(&orch_workspace),
+            }),
             tags: {
                 let mut tags = vec![
                     "wecom-orchestrator".into(),
@@ -3964,6 +3968,10 @@ impl Orchestrator {
             model: orch_model,
             reasoning_effort: orch_effort,
             project_id: self.resolve_orchestrator_project_id(bot, settings),
+            default_project: Some(haro_harness::DefaultProjectSpec {
+                name: haro_harness::antigravity::DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
+                root_dir: PathBuf::from(&orch_workspace),
+            }),
             tags: relay_tags,
             readonly_sandbox: true,
             turn_token: relay_turn_token,

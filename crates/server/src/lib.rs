@@ -2452,6 +2452,33 @@ async fn send_desktop_chat(
 #[derive(Deserialize)]
 struct MessageImageQuery {
     msg_uid: String,
+    #[serde(default)]
+    index: Option<usize>,
+}
+
+fn incoming_image_blocked_roots(st: &AppState) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    roots.push(st.memory.memory_path().to_path_buf());
+    roots.push(st.memory.backup_path());
+    if let Some(ref vroot) = st.vault_root {
+        let vp = haro_core::VaultPaths::from_root(vroot);
+        roots.push(vp.credentials_dir());
+        roots.push(vp.cache_dir());
+    }
+    for sensitive_item in [
+        "state.db",
+        "state.db-wal",
+        "state.db-shm",
+        "config.json",
+        "backups",
+        "vault-pointer.json",
+    ] {
+        roots.push(st.data_dir.join(sensitive_item));
+    }
+    if st.cache_dir != st.data_dir {
+        roots.push(st.cache_dir.clone());
+    }
+    roots
 }
 
 async fn get_message_image(
@@ -2467,20 +2494,38 @@ async fn get_message_image(
             b"message not found".to_vec(),
         );
     };
-    if msg.msg_type != "image" {
+    if msg.msg_type != "image" && msg.msg_type != "mixed" {
         return (
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
             b"not an image message".to_vec(),
         );
     }
-    let Some(image_path) = msg
+
+    let outbound_path = if q.index.is_none() {
+        msg.media_meta
+            .as_ref()
+            .and_then(|v| v.get("image_path"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    let (image_path, is_inbound_managed) = if let Some(path) = outbound_path {
+        (path, false)
+    } else if let Some(path) = msg
         .media_meta
         .as_ref()
-        .and_then(|v| v.get("image_path"))
+        .and_then(|v| v.get("images"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.get(q.index.unwrap_or(0)))
+        .and_then(|item| item.get("path"))
         .and_then(Value::as_str)
         .map(str::to_string)
-    else {
+    {
+        (path, true)
+    } else {
         return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -2488,7 +2533,21 @@ async fn get_message_image(
         );
     };
 
-    let blocked_roots = task_image_blocked_roots(&st);
+    let blocked_roots = if is_inbound_managed {
+        if !haro_channels::incoming::is_managed_incoming_image_path(
+            std::path::Path::new(&image_path),
+            &st.data_dir,
+        ) {
+            return (
+                StatusCode::FORBIDDEN,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                b"image outside managed media dir".to_vec(),
+            );
+        }
+        incoming_image_blocked_roots(&st)
+    } else {
+        task_image_blocked_roots(&st)
+    };
     let loaded = tokio::task::spawn_blocking(move || {
         haro_channels::validate_image_path_and_load(&image_path, &blocked_roots)
     })
@@ -3960,6 +4019,7 @@ mod tests {
             inbound_order: Default::default(),
             local_access_token: Arc::new("test-local-token".into()),
             codex_owner_token: Arc::new("test-codex-token".into()),
+            mcp_bridge_token: Arc::new("test-mcp-token".into()),
             data_dir: tmp.clone(),
             cache_dir: tmp.clone(),
             vault_root: None,
@@ -4020,7 +4080,120 @@ mod tests {
         assert!(haro_channels::incoming::hint(&first).contains("信任范围"));
         assert!(!format!("{first:?}").contains("secret"));
         assert!(!format!("{first:?}").contains("127.0.0.1"));
-        std::fs::remove_dir_all(tmp).unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn inbound_kook_image_and_mixed_messages_preview_safely_via_api() {
+        let (state, tmp) = test_app_state();
+        let kook_dir = tmp.join("kook-images");
+        std::fs::create_dir_all(&kook_dir).unwrap();
+        let img1_path = kook_dir.join("card-1.png");
+        let img2_path = kook_dir.join("card-2.png");
+        let png1: Vec<u8> = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &13u32.to_be_bytes(),
+            b"IHDR",
+            &[0u8; 17],
+        ]
+        .concat();
+        let png2: Vec<u8> = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &13u32.to_be_bytes(),
+            b"IHDR",
+            &[1u8; 17],
+        ]
+        .concat();
+        std::fs::write(&img1_path, &png1).unwrap();
+        std::fs::write(&img2_path, &png2).unwrap();
+
+        let secret_fake_png = tmp.join("secret.png");
+        std::fs::write(&secret_fake_png, &png1).unwrap();
+
+        let meta_mixed = json!({
+            "images": [
+                { "path": img1_path.to_string_lossy(), "bytes": png1.len(), "mime": "image/png", "quoted": false },
+                { "path": img2_path.to_string_lossy(), "bytes": png2.len(), "mime": "image/png", "quoted": false }
+            ]
+        });
+        state
+            .store
+            .insert_message_with_media(
+                "kook-mixed-1",
+                "kook",
+                ChatType::Dm,
+                "kook_3597329697",
+                "dm:kook_3597329697",
+                "kook_3597329697",
+                "Mafty",
+                "in",
+                "两张截图请看",
+                true,
+                "mixed",
+                Some(&meta_mixed),
+            )
+            .unwrap();
+
+        let meta_tampered = json!({
+            "images": [
+                { "path": secret_fake_png.to_string_lossy(), "bytes": png1.len(), "mime": "image/png", "quoted": false }
+            ]
+        });
+        state
+            .store
+            .insert_message_with_media(
+                "kook-tampered-1",
+                "kook",
+                ChatType::Dm,
+                "kook_3597329697",
+                "dm:kook_3597329697",
+                "kook_3597329697",
+                "Mafty",
+                "in",
+                "【图片】",
+                true,
+                "image",
+                Some(&meta_tampered),
+            )
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = build_router(state.clone(), None);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://{addr}");
+
+        let r0 = client
+            .get(format!("{base}/api/messages/image?msg_uid=kook-mixed-1&index=0"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r0.status(), reqwest::StatusCode::OK);
+        assert_eq!(r0.bytes().await.unwrap().as_ref(), png1.as_slice());
+
+        let r1 = client
+            .get(format!("{base}/api/messages/image?msg_uid=kook-mixed-1&index=1"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), reqwest::StatusCode::OK);
+        assert_eq!(r1.bytes().await.unwrap().as_ref(), png2.as_slice());
+
+        // 非托管目录文件即使在 data_dir 根目录且是合法 PNG 也必须拒绝
+        let r_bad = client
+            .get(format!("{base}/api/messages/image?msg_uid=kook-tampered-1&index=0"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bad.status(), reqwest::StatusCode::FORBIDDEN);
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[tokio::test]

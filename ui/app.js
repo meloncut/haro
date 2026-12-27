@@ -9182,7 +9182,15 @@
     if (expandKey) {
       bubble.setAttribute("data-expand-key", expandKey);
     }
-    if (rawContent.trim()) {
+    const inboundImages = m.direction === "in" && Array.isArray(m.media_meta?.images)
+      ? m.media_meta.images
+      : [];
+    const hasRenderableInboundImage = inboundImages.some(function (item) {
+      return Boolean(item && item.path && !item.error && m.msg_uid);
+    });
+    const isPurePlaceholderText = hasRenderableInboundImage && rawContent.trim() === "【图片】";
+
+    if (rawContent.trim() && !isPurePlaceholderText) {
       const charCount = window.HaroMarkdown.estimateReadableCharCount(rawContent);
       bubble.setAttribute("data-char-count", String(charCount));
       const bodyWrap = document.createElement("div");
@@ -9195,17 +9203,53 @@
         document: document
       }));
       bubble.appendChild(bodyWrap);
-    } else if (m.msg_type !== "image") {
+    } else if (!rawContent.trim() && m.msg_type !== "image" && inboundImages.length === 0) {
       bubble.textContent = rawContent;
     }
 
-    if (m.direction === "in" && Array.isArray(m.media_meta?.images)) {
-      m.media_meta.images.forEach((item, index) => {
-        const status = document.createElement("div");
-        status.textContent = (item.quoted ? "引用图片 " : "图片 ") + (index + 1) + " · " +
-          (item.error || "已保存");
-        bubble.appendChild(status);
+    if (inboundImages.length > 0) {
+      const gallery = document.createElement("div");
+      gallery.className = "msg-image-list";
+      inboundImages.forEach((item, index) => {
+        const label = (item && item.quoted ? "引用图片 " : "图片 ") + (index + 1);
+        if (item && item.path && !item.error && m.msg_uid) {
+          const itemWrap = document.createElement("div");
+          itemWrap.className = "msg-image-item";
+          if (item.quoted) {
+            const tag = document.createElement("div");
+            tag.className = "msg-image-caption";
+            tag.textContent = label;
+            itemWrap.appendChild(tag);
+          }
+          const imgUrl = apiBase
+            + "/api/messages/image?msg_uid=" + encodeURIComponent(m.msg_uid)
+            + "&index=" + encodeURIComponent(String(index));
+          const thumb = document.createElement("img");
+          thumb.className = "msg-image-thumb";
+          thumb.alt = label;
+          thumb.loading = "lazy";
+          thumb.src = imgUrl;
+          thumb.addEventListener("click", function () {
+            openImageLightbox(imgUrl, label);
+          });
+          thumb.addEventListener("error", function () {
+            if (thumb.parentNode) {
+              const fallback = document.createElement("div");
+              fallback.className = "msg-image-caption";
+              fallback.textContent = label + " · 本地图片不可用";
+              thumb.parentNode.replaceChild(fallback, thumb);
+            }
+          });
+          itemWrap.appendChild(thumb);
+          gallery.appendChild(itemWrap);
+        } else {
+          const status = document.createElement("div");
+          status.className = "msg-image-caption";
+          status.textContent = label + " · " + ((item && item.error) || "图片未缓存");
+          gallery.appendChild(status);
+        }
       });
+      bubble.appendChild(gallery);
     } else if (m.msg_type === "image" && m.msg_uid) {
       const imgUrl = apiBase + "/api/messages/image?msg_uid=" + encodeURIComponent(m.msg_uid);
       const thumb = document.createElement("img");
@@ -9511,8 +9555,10 @@
       return s.session_key === msg.session_key;
     });
     const preview = msg.msg_type === "image"
-      ? ("[图片]" + (msg.content && msg.content.trim() ? (" " + msg.content.trim().slice(0, 60)) : ""))
-      : String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 72);
+      ? ("[图片]" + (msg.content && msg.content.trim() && msg.content.trim() !== "【图片】" ? (" " + msg.content.trim().slice(0, 60)) : ""))
+      : msg.msg_type === "mixed"
+        ? ("[图文] " + String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 68))
+        : String(msg.content || "").replace(/\s+/g, " ").trim().slice(0, 72);
     if (target) {
       target.last_message_preview = preview;
       target.last_message_at = msg.created_at;

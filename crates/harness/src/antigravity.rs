@@ -1,4 +1,7 @@
-use crate::{find_in_path, format_effort_label, Harness, TurnHooks, TurnRequest, TurnResult, TurnRole};
+use crate::{
+    find_in_path, format_effort_label, DefaultProjectSpec, Harness, TurnHooks, TurnRequest,
+    TurnResult, TurnRole,
+};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -14,6 +17,9 @@ use haro_core::{
     sanitize_model_or_effort_for_cli, EffortOption, HarnessInfo, HarnessKind, ModelOption,
 };
 
+pub const DEFAULT_ORCHESTRATOR_PROJECT_NAME: &str = "企微总管会话";
+pub const DEFAULT_TASKS_PROJECT_NAME: &str = "企微任务会话";
+
 const SCRUBBED_ANTIGRAVITY_ENV_KEYS: &[&str] = &[
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -24,6 +30,17 @@ const SCRUBBED_ANTIGRAVITY_ENV_KEYS: &[&str] = &[
 pub fn default_projects_dir() -> Option<PathBuf> {
     let home = haro_core::host_home_dir()?;
     Some(home.join(".gemini/config/projects"))
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 fn expand_tilde_path(path: &Path) -> PathBuf {
@@ -41,9 +58,9 @@ fn expand_tilde_path(path: &Path) -> PathBuf {
 }
 
 fn normalize_path_for_prefix(path: &Path) -> PathBuf {
-    let expanded = expand_tilde_path(path);
+    let expanded = strip_windows_verbatim_prefix(&expand_tilde_path(path));
     if let Ok(canon) = std::fs::canonicalize(&expanded) {
-        return canon;
+        return strip_windows_verbatim_prefix(&canon);
     }
     let mut existing = expanded;
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -59,7 +76,9 @@ fn normalize_path_for_prefix(path: &Path) -> PathBuf {
     let mut base = if existing.as_os_str().is_empty() {
         PathBuf::new()
     } else {
-        std::fs::canonicalize(&existing).unwrap_or(existing)
+        std::fs::canonicalize(&existing)
+            .map(|p| strip_windows_verbatim_prefix(&p))
+            .unwrap_or(existing)
     };
     for part in tail.into_iter().rev() {
         base.push(part);
@@ -75,6 +94,72 @@ fn normalize_path_for_prefix(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+fn path_starts_with_normalized(target: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut t_comps = target.components();
+        for p_comp in prefix.components() {
+            let Some(t_comp) = t_comps.next() else {
+                return false;
+            };
+            if t_comp.as_os_str().to_string_lossy().to_ascii_lowercase()
+                != p_comp.as_os_str().to_string_lossy().to_ascii_lowercase()
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        target.starts_with(prefix)
+    }
+}
+
+fn percent_encode_uri_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for &b in seg.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// 将本地路径格式化为 Antigravity 原生 `folderUri`（兼容 Windows `file:///c%3A/...` 与 Unix `file:///...`）。
+pub fn format_folder_uri(path: &Path) -> String {
+    let norm = normalize_path_for_prefix(path);
+    let raw = norm.to_string_lossy().replace('\\', "/");
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = raw[2..].trim_start_matches('/').trim_end_matches('/');
+        if rest.is_empty() {
+            return format!("file:///{drive}%3A");
+        }
+        let encoded = rest
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(percent_encode_uri_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        return format!("file:///{drive}%3A/{encoded}");
+    }
+    let trimmed = raw.trim_start_matches('/').trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "file:///".to_string();
+    }
+    let encoded = trimmed
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(percent_encode_uri_segment)
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("file:///{encoded}")
 }
 
 fn percent_decode_path(raw: &str) -> String {
@@ -97,11 +182,12 @@ fn percent_decode_path(raw: &str) -> String {
 }
 
 fn strip_leading_slash_for_windows_drive(path: &str) -> &str {
-    let b = path.as_bytes();
+    let trimmed = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = trimmed.as_bytes();
     if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-        &path[1..]
+        &trimmed[1..]
     } else {
-        path
+        trimmed
     }
 }
 
@@ -118,9 +204,10 @@ fn parse_folder_uri(raw: &str) -> Option<PathBuf> {
         strip_leading_slash_for_windows_drive(&decoded).to_string()
     } else if trimmed.starts_with('/')
         || trimmed.starts_with('~')
+        || trimmed.starts_with(r"\\?\")
         || (trimmed.len() >= 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':')
     {
-        trimmed.to_string()
+        strip_leading_slash_for_windows_drive(trimmed).to_string()
     } else {
         return None;
     };
@@ -138,6 +225,98 @@ fn parse_folder_uri(raw: &str) -> Option<PathBuf> {
     Some(normalize_path_for_prefix(Path::new(p)))
 }
 
+fn is_safe_project_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+        && !trimmed.contains('\0')
+}
+
+fn project_file_exists_in(projects_dir: &Path, project_id: &str) -> bool {
+    is_safe_project_id(project_id)
+        && projects_dir.join(format!("{}.json", project_id.trim())).is_file()
+}
+
+fn match_project_from_values(
+    entries: &[(String, &Value)],
+    workspace: Option<&Path>,
+    project_name: Option<&str>,
+    exclude_id: Option<&str>,
+) -> Option<String> {
+    let target_norm = workspace.map(normalize_path_for_prefix);
+    let target_dir_name = target_norm
+        .as_ref()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()));
+    let explicit_name = project_name.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut best_prefix: Option<(usize, usize, String)> = None;
+    let mut exact_name_matches: Vec<String> = Vec::new();
+    let mut dir_name_fallbacks: Vec<String> = Vec::new();
+
+    for (pid, val) in entries {
+        if exclude_id.is_some_and(|ex| ex == pid.as_str()) {
+            continue;
+        }
+        if let Some(ref tnorm) = target_norm
+            && let Some(resources) = val
+                .pointer("/projectResources/resources")
+                .and_then(Value::as_array)
+        {
+            for res in resources {
+                let raw_uri = res
+                    .get("folderUri")
+                    .or_else(|| res.get("uri"))
+                    .or_else(|| res.get("path"))
+                    .and_then(Value::as_str);
+                let Some(uri) = raw_uri else { continue };
+                let Some(folder_norm) = parse_folder_uri(uri) else {
+                    continue;
+                };
+                if path_starts_with_normalized(tnorm, &folder_norm) {
+                    let comp_len = folder_norm.components().count();
+                    let byte_len = folder_norm.as_os_str().len();
+                    let replace = match &best_prefix {
+                        None => true,
+                        Some((best_c, best_b, best_id)) => {
+                            (comp_len, byte_len) > (*best_c, *best_b)
+                                || ((comp_len, byte_len) == (*best_c, *best_b) && *pid < *best_id)
+                        }
+                    };
+                    if replace {
+                        best_prefix = Some((comp_len, byte_len, pid.clone()));
+                    }
+                }
+            }
+        }
+
+        let val_name = val.get("name").and_then(Value::as_str).map(str::trim);
+        if let Some(needle) = explicit_name
+            && val_name == Some(needle)
+        {
+            exact_name_matches.push(pid.clone());
+        }
+        if let Some(ref tname) = target_dir_name
+            && val_name == Some(tname.as_str())
+        {
+            dir_name_fallbacks.push(pid.clone());
+        }
+    }
+
+    if let Some((_, _, pid)) = best_prefix {
+        return Some(pid);
+    }
+    if !exact_name_matches.is_empty() {
+        exact_name_matches.sort();
+        return exact_name_matches.into_iter().next();
+    }
+    dir_name_fallbacks.sort();
+    dir_name_fallbacks.into_iter().next()
+}
+
 fn read_project_json_id(path: &Path, val: &Value) -> Option<String> {
     val.get("id")
         .and_then(Value::as_str)
@@ -149,14 +328,7 @@ fn read_project_json_id(path: &Path, val: &Value) -> Option<String> {
 
 /// 扫描指定 projects 目录，按路径前缀（最长父目录优先）自动匹配 Antigravity 项目 ID。
 pub fn resolve_project_id_for_path_in(projects_dir: &Path, workspace: &Path) -> Option<String> {
-    let target_norm = normalize_path_for_prefix(workspace);
-    let target_name = target_norm
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string());
-
-    let mut best_prefix: Option<(usize, usize, String)> = None;
-    let mut name_fallbacks: Vec<String> = Vec::new();
-
+    let mut parsed_entries = Vec::new();
     for entry in std::fs::read_dir(projects_dir).ok()?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -171,50 +343,13 @@ pub fn resolve_project_id_for_path_in(projects_dir: &Path, workspace: &Path) -> 
         let Some(pid) = read_project_json_id(&path, &val) else {
             continue;
         };
-
-        if let Some(resources) = val
-            .pointer("/projectResources/resources")
-            .and_then(Value::as_array)
-        {
-            for res in resources {
-                let raw_uri = res
-                    .get("folderUri")
-                    .or_else(|| res.get("uri"))
-                    .or_else(|| res.get("path"))
-                    .and_then(Value::as_str);
-                let Some(uri) = raw_uri else { continue };
-                let Some(folder_norm) = parse_folder_uri(uri) else {
-                    continue;
-                };
-                if target_norm.starts_with(&folder_norm) {
-                    let comp_len = folder_norm.components().count();
-                    let byte_len = folder_norm.as_os_str().len();
-                    let replace = match &best_prefix {
-                        None => true,
-                        Some((best_c, best_b, best_id)) => {
-                            (comp_len, byte_len) > (*best_c, *best_b)
-                                || ((comp_len, byte_len) == (*best_c, *best_b) && pid < *best_id)
-                        }
-                    };
-                    if replace {
-                        best_prefix = Some((comp_len, byte_len, pid.clone()));
-                    }
-                }
-            }
-        }
-
-        if let Some(ref tname) = target_name
-            && val.get("name").and_then(Value::as_str) == Some(tname.as_str())
-        {
-            name_fallbacks.push(pid);
-        }
+        parsed_entries.push((pid, val));
     }
-
-    if let Some((_, _, pid)) = best_prefix {
-        return Some(pid);
-    }
-    name_fallbacks.sort();
-    name_fallbacks.into_iter().next()
+    let refs: Vec<(String, &Value)> = parsed_entries
+        .iter()
+        .map(|(id, v)| (id.clone(), v))
+        .collect();
+    match_project_from_values(&refs, Some(workspace), None, None)
 }
 
 /// 扫描指定 projects 目录，按项目名称精确匹配 Antigravity 项目 ID（作为路径未命中时的固定归属兜底）。
@@ -983,6 +1118,7 @@ pub struct AntigravityHarness {
     http: reqwest::Client,
     trajectories_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     trajectories_fetch_lock: Arc<tokio::sync::Mutex<()>>,
+    project_ensure_lock: Arc<tokio::sync::Mutex<()>>,
     mcp_refresh_state: Arc<Mutex<McpRefreshTracker>>,
     mcp_config_override: Option<PathBuf>,
     model_catalog_cache: Arc<Mutex<Option<AntigravityModelCatalog>>>,
@@ -1016,6 +1152,7 @@ impl AntigravityHarness {
                 .unwrap(),
             trajectories_cache: Arc::new(Mutex::new(None)),
             trajectories_fetch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            project_ensure_lock: Arc::new(tokio::sync::Mutex::new(())),
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
@@ -1044,6 +1181,7 @@ impl AntigravityHarness {
                 .unwrap(),
             trajectories_cache: Arc::new(Mutex::new(None)),
             trajectories_fetch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            project_ensure_lock: Arc::new(tokio::sync::Mutex::new(())),
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
@@ -1237,12 +1375,250 @@ impl AntigravityHarness {
         self.discover_daemon_ls_credentials()
     }
 
+    fn effective_projects_dir(&self) -> Option<PathBuf> {
+        if let Some(ref dir) = self.projects_dir_override {
+            return Some(dir.clone());
+        }
+        // 在带 LS override 的单测中不擅自读取宿主机真实 ~/.gemini/config/projects
+        if self.ls_credentials_override.is_some() {
+            return None;
+        }
+        default_projects_dir()
+    }
+
     /// 扫描 ~/.gemini/config/projects/*.json，按工作目录（支持父目录最长前缀）自动匹配 Antigravity 项目 ID。
     pub fn resolve_project_id_for_path(&self, workspace: &Path) -> Option<String> {
-        match &self.projects_dir_override {
-            Some(dir) => resolve_project_id_for_path_in(dir, workspace),
-            None => resolve_project_id_for_path(workspace),
+        let dir = self.effective_projects_dir()?;
+        resolve_project_id_for_path_in(&dir, workspace)
+    }
+
+    async fn list_live_project_ids(&self) -> Option<HashSet<String>> {
+        let resp = self
+            .rpc_service(
+                "exa.language_server_pb.LanguageServerService",
+                "ListProjects",
+                json!({}),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok()?;
+        let arr = resp.get("projectIds").and_then(Value::as_array)?;
+        let ids = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        Some(ids)
+    }
+
+    async fn find_live_project_id(
+        &self,
+        spec: &DefaultProjectSpec,
+        exclude_id: Option<&str>,
+    ) -> Option<String> {
+        let live_ids = self.list_live_project_ids().await?;
+        let query_ids: Vec<String> = live_ids
+            .into_iter()
+            .filter(|id| id != "outside-of-project" && exclude_id != Some(id.as_str()))
+            .collect();
+        if query_ids.is_empty() {
+            return None;
         }
+        let resp = self
+            .rpc_service(
+                "exa.language_server_pb.LanguageServerService",
+                "ReadProjects",
+                json!({ "ids": query_ids }),
+                Duration::from_secs(3),
+            )
+            .await
+            .ok()?;
+        let projects = resp.get("projects").and_then(Value::as_array)?;
+        let entries: Vec<(String, &Value)> = projects
+            .iter()
+            .filter_map(|p| {
+                let id = p
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some((id.to_string(), p))
+            })
+            .collect();
+        match_project_from_values(
+            &entries,
+            Some(&spec.root_dir),
+            Some(&spec.name),
+            exclude_id,
+        )
+    }
+
+    async fn project_exists_locally(&self, project_id: &str) -> Option<bool> {
+        let clean = project_id.trim();
+        if clean.is_empty() {
+            return Some(false);
+        }
+        if self.ls_credentials().is_some()
+            && let Some(live_ids) = self.list_live_project_ids().await
+        {
+            return Some(live_ids.contains(clean));
+        }
+        if let Some(dir) = self.effective_projects_dir()
+            && dir.is_dir()
+        {
+            return Some(project_file_exists_in(&dir, clean));
+        }
+        None
+    }
+
+    fn write_project_file_atomic(
+        projects_dir: &Path,
+        project_id: &str,
+        body: &Value,
+    ) -> Result<()> {
+        if !is_safe_project_id(project_id) {
+            bail!("非法 Antigravity 项目 ID: {project_id}");
+        }
+        std::fs::create_dir_all(projects_dir)?;
+        let target = projects_dir.join(format!("{project_id}.json"));
+        let tmp = projects_dir.join(format!("{project_id}.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let serialized = serde_json::to_string_pretty(body)?;
+        std::fs::write(&tmp, serialized)?;
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// 确保目标默认项目在本机 Antigravity 中存在：先幂等查找本地与 LS，不存在时自动创建。
+    async fn ensure_default_project(
+        &self,
+        spec: &DefaultProjectSpec,
+        exclude_id: Option<&str>,
+    ) -> Option<String> {
+        let name = spec.name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let _guard = self.project_ensure_lock.lock().await;
+        if !spec.root_dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(&spec.root_dir);
+        }
+
+        let live_ids = if self.ls_credentials().is_some() {
+            self.list_live_project_ids().await
+        } else {
+            None
+        };
+
+        // 1. 先检查本地 projects/*.json（若 LS 在线且支持 ListProjects，则同时校验 LS 已收录）
+        if let Some(dir) = self.effective_projects_dir()
+            && dir.is_dir()
+        {
+            let disk_match = resolve_project_id_for_path_in(&dir, &spec.root_dir)
+                .filter(|id| exclude_id != Some(id.as_str()))
+                .or_else(|| {
+                    resolve_project_id_by_name_in(&dir, name)
+                        .filter(|id| exclude_id != Some(id.as_str()))
+                });
+            if let Some(pid) = disk_match {
+                let known_to_ls = live_ids
+                    .as_ref()
+                    .map(|ids| ids.contains(&pid))
+                    .unwrap_or(true);
+                if known_to_ls {
+                    return Some(pid);
+                }
+            }
+        }
+
+        // 2. 再检查运行中 Antigravity LS 的实时项目列表，防止重复创建同名或同目录项目
+        if self.ls_credentials().is_some()
+            && let Some(pid) = self.find_live_project_id(spec, exclude_id).await
+        {
+            return Some(pid);
+        }
+
+        // 3. 本地与 LS 均不存在，自动默认创建项目
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let folder_uri = format_folder_uri(&spec.root_dir);
+        let project_obj = json!({
+            "id": new_id,
+            "name": name,
+            "projectResources": {
+                "resources": [{ "folderUri": folder_uri }]
+            },
+            "permissionGrants": { "v2Migrated": true },
+            "settings": {},
+            "isWorkspaceOnly": false,
+        });
+
+        if self.ls_credentials().is_some() {
+            match self
+                .rpc_service(
+                    "exa.language_server_pb.LanguageServerService",
+                    "CreateProject",
+                    json!({
+                        "project": project_obj,
+                        "backend": "BACKEND_TYPE_LOCAL",
+                    }),
+                    Duration::from_secs(8),
+                )
+                .await
+            {
+                Ok(_) => {
+                    tracing::info!(
+                        project_id = %new_id,
+                        project_name = %name,
+                        folder_uri = %folder_uri,
+                        "已自动在本地 Antigravity 创建默认项目"
+                    );
+                    return Some(new_id);
+                }
+                Err(err) => {
+                    let unsupported = matches!(err.status, Some(404 | 405 | 501))
+                        || err.code.as_deref() == Some("unimplemented");
+                    if !unsupported {
+                        warn!(
+                            project_name = %name,
+                            folder_uri = %folder_uri,
+                            error = %err.message,
+                            "通过 Antigravity LS CreateProject 自动创建默认项目失败"
+                        );
+                        return None;
+                    }
+                    warn!(
+                        project_name = %name,
+                        "当前 Antigravity LS 不支持 CreateProject RPC，将回退写入本地项目配置"
+                    );
+                }
+            }
+        }
+
+        if let Some(dir) = self.effective_projects_dir() {
+            match Self::write_project_file_atomic(&dir, &new_id, &project_obj) {
+                Ok(()) => {
+                    tracing::info!(
+                        project_id = %new_id,
+                        project_name = %name,
+                        projects_dir = %dir.display(),
+                        "已在本地 projects 目录自动写入默认 Antigravity 项目文件"
+                    );
+                    return Some(new_id);
+                }
+                Err(e) => {
+                    warn!(
+                        project_name = %name,
+                        error = %e,
+                        "写入本地 Antigravity 项目文件失败"
+                    );
+                }
+            }
+        }
+        None
     }
 
     fn build_agentapi_command(
@@ -1455,25 +1831,49 @@ impl AntigravityHarness {
     }
 
     async fn create_conversation(&self, req: &TurnRequest, model: &str) -> Result<String> {
-        let project_id = req
+        let mut project_id = req
             .project_id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| self.resolve_project_id_for_path(&req.workspace_path));
+
+        if let Some(ref spec) = req.default_project {
+            if let Some(ref pid) = project_id
+                && self.project_exists_locally(pid).await == Some(false)
+            {
+                warn!(
+                    stale_project_id = %pid,
+                    target_project = %spec.name,
+                    "配置的 Antigravity 项目在本机不存在，将自动匹配或默认创建本机项目"
+                );
+                project_id = None;
+            }
+            if project_id.is_none() {
+                project_id = self.ensure_default_project(spec, None).await;
+            }
+        }
+
         let initial_prompt = req.effective_new_session_prompt();
 
         if self.ls_credentials().is_some() {
-            let mut body = json!({
-                "title": req.title.chars().take(80).collect::<String>(),
-                "model": model,
-                "tags": req.tags,
-                // CreateConversationRequest.prompt 在 protobuf 中是 repeated jetski.product.v1.Content
-                "prompt": [{ "text": initial_prompt }],
-            });
-            if let Some(ref pid) = project_id {
-                body["projectId"] = json!(pid);
-            }
-            match self.rpc_raw("CreateConversation", body).await {
+            let build_body = |pid: Option<&str>| {
+                let mut body = json!({
+                    "title": req.title.chars().take(80).collect::<String>(),
+                    "model": model,
+                    "tags": req.tags,
+                    // CreateConversationRequest.prompt 在 protobuf 中是 repeated jetski.product.v1.Content
+                    "prompt": [{ "text": initial_prompt }],
+                });
+                if let Some(p) = pid.map(str::trim).filter(|s| !s.is_empty()) {
+                    body["projectId"] = json!(p);
+                }
+                body
+            };
+
+            match self
+                .rpc_raw("CreateConversation", build_body(project_id.as_deref()))
+                .await
+            {
                 Ok(resp) => {
                     let conv = resp.get("conversation").unwrap_or(&resp);
                     if let Some(cid) = conv.get("id").and_then(Value::as_str)
@@ -1486,6 +1886,55 @@ impl AntigravityHarness {
                 Err(err) if err.is_timeout => {
                     warn!("CreateConversation RPC 超时（保留单次请求，不回退 CLI 防双建）: {}", err.message);
                     bail!("新建会话请求超时，为避免重复创建未自动重试，请稍后再试");
+                }
+                Err(err) if is_project_not_found_error(&err) && project_id.is_some() => {
+                    let bad_id = project_id.clone();
+                    let recovery_spec = req.default_project.clone().unwrap_or_else(|| {
+                        let name = match req.role {
+                            TurnRole::Orchestrator => DEFAULT_ORCHESTRATOR_PROJECT_NAME,
+                            TurnRole::Worker => DEFAULT_TASKS_PROJECT_NAME,
+                        };
+                        DefaultProjectSpec {
+                            name: name.to_string(),
+                            root_dir: req.workspace_path.clone(),
+                        }
+                    });
+                    warn!(
+                        bad_project_id = ?bad_id,
+                        target_project = %recovery_spec.name,
+                        error = %err.message,
+                        "CreateConversation 报告项目不存在，自动创建/切换本机默认项目后重试"
+                    );
+                    project_id = self
+                        .ensure_default_project(&recovery_spec, bad_id.as_deref())
+                        .await;
+                    match self
+                        .rpc_raw("CreateConversation", build_body(project_id.as_deref()))
+                        .await
+                    {
+                        Ok(resp) => {
+                            let conv = resp.get("conversation").unwrap_or(&resp);
+                            if let Some(cid) = conv.get("id").and_then(Value::as_str)
+                                && !cid.is_empty()
+                            {
+                                return Ok(cid.to_string());
+                            }
+                            warn!("CreateConversation 重试响应缺少 id，将回退 agentapi new-conversation");
+                        }
+                        Err(retry_err) if retry_err.is_timeout => {
+                            warn!(
+                                "CreateConversation 重试超时（保留单次请求，不回退 CLI 防双建）: {}",
+                                retry_err.message
+                            );
+                            bail!("新建会话请求超时，为避免重复创建未自动重试，请稍后再试");
+                        }
+                        Err(retry_err) => {
+                            warn!(
+                                "CreateConversation 重试仍失败，将回退 agentapi new-conversation: {}",
+                                retry_err.message
+                            );
+                        }
+                    }
                 }
                 Err(err) => {
                     warn!(
@@ -2697,6 +3146,17 @@ fn contains_unrecoverable_session_marker(lower: &str) -> bool {
         || (lower.contains("not_found") && !contains_transient_or_auth_marker(lower))
 }
 
+fn is_project_not_found_error(err: &RpcError) -> bool {
+    if err.is_transport {
+        return false;
+    }
+    let lower = err.message.to_lowercase();
+    (err.code.as_deref() == Some("not_found")
+        || lower.contains("not_found")
+        || lower.contains("not found"))
+        && lower.contains("project")
+}
+
 fn is_unrecoverable_rpc_error(err: &RpcError) -> bool {
     if err.is_transport {
         return false;
@@ -3275,6 +3735,7 @@ mod tests {
             model: Some("flash".into()),
             reasoning_effort: None,
             project_id: Some("7be9cacd-3593-4029-9f9a-47fadc6fc148".into()),
+            default_project: None,
             tags: vec!["wecom-orchestrator".into()],
             readonly_sandbox: false,
             turn_token: None,
@@ -3536,6 +3997,7 @@ mod tests {
             model: Some("pro".into()),
             reasoning_effort: None,
             project_id: None,
+            default_project: None,
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -3977,6 +4439,7 @@ mod tests {
             model: Some("pro".into()),
             reasoning_effort: None,
             project_id: None,
+            default_project: None,
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -4047,6 +4510,7 @@ mod tests {
             model: None,
             reasoning_effort: None,
             project_id: None,
+            default_project: None,
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -4174,6 +4638,7 @@ mod tests {
             model: Some("flash".into()),
             reasoning_effort: None,
             project_id: None,
+            default_project: None,
             tags: vec![],
             readonly_sandbox: false,
             turn_token: None,
@@ -4500,6 +4965,7 @@ mod tests {
             http: reqwest::Client::new(),
             trajectories_cache: Arc::new(Mutex::new(None)),
             trajectories_fetch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            project_ensure_lock: Arc::new(tokio::sync::Mutex::new(())),
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
@@ -4541,6 +5007,273 @@ mod tests {
         assert_eq!(preset.model_source, "preset");
         assert!(preset.models.iter().any(|m| m.id == "pro"));
         assert!(preset.models.iter().any(|m| m.id == "gemini-4-neon"));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn windows_folder_uri_roundtrip_and_case_insensitive_prefix_match() {
+        let win_uri = format_folder_uri(Path::new(r"C:\Users\melon\haro\tasks"));
+        assert_eq!(win_uri, "file:///c%3A/Users/melon/haro/tasks");
+
+        let utf8_uri = format_folder_uri(Path::new(r"F:\课程学习\mia 课件"));
+        assert!(utf8_uri.starts_with("file:///f%3A/"));
+        assert!(utf8_uri.contains("%20"));
+
+        let parsed = parse_folder_uri("file:///c%3A/Users/melon/haro/tasks").unwrap();
+        let parsed_str = parsed.to_string_lossy();
+        assert!(
+            parsed_str.to_ascii_lowercase().ends_with("users\\melon\\haro\\tasks")
+                || parsed_str.to_ascii_lowercase().ends_with("users/melon/haro/tasks"),
+            "unexpected parsed path: {parsed_str}"
+        );
+
+        #[cfg(windows)]
+        {
+            assert!(path_starts_with_normalized(
+                Path::new(r"c:\users\MELON\haro\tasks\T-20261227-001"),
+                Path::new(r"C:\Users\melon\haro\tasks"),
+            ));
+            assert!(!path_starts_with_normalized(
+                Path::new(r"C:\Users\melon\haro\tasks-extra"),
+                Path::new(r"C:\Users\melon\haro\tasks"),
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn create_conversation_auto_creates_missing_project_and_recovers_stale_migrated_id() {
+        let tmp = make_temp_dir("auto-create-proj");
+        let projects_dir = tmp.join("projects");
+        let orch_dir = tmp.join("conversations/orchestrator");
+        let tasks_dir = tmp.join("tasks");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        std::fs::create_dir_all(&orch_dir).unwrap();
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+
+        #[derive(Clone, Default)]
+        struct ProjectMockState {
+            projects: Arc<Mutex<Vec<Value>>>,
+            create_conv_calls: Arc<Mutex<Vec<Value>>>,
+            create_proj_calls: Arc<Mutex<Vec<Value>>>,
+            force_first_not_found: Arc<AtomicBool>,
+        }
+
+        let st = ProjectMockState::default();
+        let router = Router::new()
+            .route(
+                "/exa.language_server_pb.LanguageServerService/ListProjects",
+                post(|State(s): State<ProjectMockState>, Json(_): Json<Value>| async move {
+                    let mut ids: Vec<String> = s
+                        .projects
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|p| p["id"].as_str().map(str::to_string))
+                        .collect();
+                    ids.push("outside-of-project".into());
+                    (StatusCode::OK, Json(json!({ "projectIds": ids })))
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/ReadProjects",
+                post(|State(s): State<ProjectMockState>, Json(body): Json<Value>| async move {
+                    let wanted: HashSet<String> = body["ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    let found: Vec<Value> = s
+                        .projects
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|p| p["id"].as_str().is_some_and(|id| wanted.contains(id)))
+                        .cloned()
+                        .collect();
+                    (StatusCode::OK, Json(json!({ "projects": found })))
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/CreateProject",
+                post(|State(s): State<ProjectMockState>, Json(body): Json<Value>| async move {
+                    s.create_proj_calls.lock().unwrap().push(body.clone());
+                    assert_eq!(body["backend"].as_str(), Some("BACKEND_TYPE_LOCAL"));
+                    let proj = body["project"].clone();
+                    s.projects.lock().unwrap().push(proj);
+                    (StatusCode::OK, Json(json!({})))
+                }),
+            )
+            .route(
+                "/product.v1.ConversationService/CreateConversation",
+                post(|State(s): State<ProjectMockState>, Json(body): Json<Value>| async move {
+                    s.create_conv_calls.lock().unwrap().push(body.clone());
+                    if s.force_first_not_found.swap(false, Ordering::SeqCst) {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "code": "not_found",
+                                "message": "not_found: project \"stale-mac-proj\" not found"
+                            })),
+                        );
+                    }
+                    let pid = body["projectId"].as_str().unwrap_or("");
+                    let exists = s
+                        .projects
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["id"].as_str() == Some(pid));
+                    if !pid.is_empty() && !exists {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "code": "not_found",
+                                "message": format!("not_found: project \"{pid}\" not found")
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "conversation": { "id": uuid::Uuid::new_v4().to_string() } })),
+                    )
+                }),
+            )
+            .with_state(st.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let harness = AntigravityHarness::with_test_config(
+            tmp.clone(),
+            Some(projects_dir.clone()),
+            Some((addr, "csrf-proj".into())),
+            None,
+            None,
+        );
+
+        // 场景 1：本地无项目 -> 私聊总管窗口自动创建「企微总管会话」并绑定
+        let orch_req = TurnRequest {
+            existing_session_id: None,
+            title: "[哈罗] 私聊 · 主人".into(),
+            prompt: "你好".into(),
+            new_session_prompt: None,
+            role: TurnRole::Orchestrator,
+            workspace_path: orch_dir.clone(),
+            model: Some("flash".into()),
+            reasoning_effort: None,
+            project_id: None,
+            default_project: Some(DefaultProjectSpec {
+                name: DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
+                root_dir: orch_dir.clone(),
+            }),
+            tags: vec![],
+            readonly_sandbox: false,
+            turn_token: None,
+            hard_timeout_sec: Some(5),
+            idle_timeout_sec: None,
+        };
+        let cid1 = harness.create_conversation(&orch_req, "flash").await.unwrap();
+        assert!(!cid1.is_empty());
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 1);
+        let orch_proj_id = st.projects.lock().unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            st.projects.lock().unwrap()[0]["name"].as_str(),
+            Some(DEFAULT_ORCHESTRATOR_PROJECT_NAME)
+        );
+        assert_eq!(
+            st.create_conv_calls.lock().unwrap()[0]["projectId"].as_str(),
+            Some(orch_proj_id.as_str())
+        );
+
+        // 场景 2：再次发起总管会话，幂等复用已建好的「企微总管会话」，不重复建项目
+        let _cid2 = harness.create_conversation(&orch_req, "flash").await.unwrap();
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            st.create_conv_calls.lock().unwrap()[1]["projectId"].as_str(),
+            Some(orch_proj_id.as_str())
+        );
+
+        // 场景 3：迁移过来的失效 tasks_project_id -> 自动识别本机不存在，创建「企微任务会话」且不报 not_found
+        let task_req = TurnRequest {
+            existing_session_id: None,
+            title: "[企微任务 #273] 测试".into(),
+            prompt: "开始干活".into(),
+            new_session_prompt: None,
+            role: TurnRole::Worker,
+            workspace_path: tasks_dir.join("T-20261227-002-demo"),
+            model: Some("pro".into()),
+            reasoning_effort: None,
+            project_id: Some("stale-mac-project-id-0000".into()),
+            default_project: Some(DefaultProjectSpec {
+                name: DEFAULT_TASKS_PROJECT_NAME.into(),
+                root_dir: tasks_dir.clone(),
+            }),
+            tags: vec![],
+            readonly_sandbox: false,
+            turn_token: None,
+            hard_timeout_sec: None,
+            idle_timeout_sec: Some(60),
+        };
+        let cid3 = harness.create_conversation(&task_req, "pro").await.unwrap();
+        assert!(!cid3.is_empty());
+        assert_eq!(st.create_proj_calls.lock().unwrap().len(), 2);
+        let tasks_proj_id = st.projects.lock().unwrap()[1]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            st.projects.lock().unwrap()[1]["name"].as_str(),
+            Some(DEFAULT_TASKS_PROJECT_NAME)
+        );
+        assert_eq!(
+            st.create_conv_calls.lock().unwrap()[2]["projectId"].as_str(),
+            Some(tasks_proj_id.as_str())
+        );
+
+        // 场景 4：CreateConversation 运行时突然返回 project not_found -> 兜底重试并成功
+        st.force_first_not_found.store(true, Ordering::SeqCst);
+        let mut runtime_not_found_req = task_req.clone();
+        runtime_not_found_req.project_id = Some(tasks_proj_id.clone());
+        let cid4 = harness
+            .create_conversation(&runtime_not_found_req, "pro")
+            .await
+            .unwrap();
+        assert!(!cid4.is_empty());
+
+        // 场景 5：离线（无 LS）模式下自动写入本地 projects_dir/*.json
+        let offline_projects = tmp.join("offline-projects");
+        let offline_harness = AntigravityHarness::with_test_config(
+            tmp.clone(),
+            Some(offline_projects.clone()),
+            None,
+            None,
+            None,
+        );
+        let offline_id = offline_harness
+            .ensure_default_project(
+                &DefaultProjectSpec {
+                    name: DEFAULT_ORCHESTRATOR_PROJECT_NAME.into(),
+                    root_dir: orch_dir.clone(),
+                },
+                None,
+            )
+            .await
+            .expect("offline fallback should write project json");
+        assert!(project_file_exists_in(&offline_projects, &offline_id));
+        assert_eq!(
+            resolve_project_id_for_path_in(&offline_projects, &orch_dir).as_deref(),
+            Some(offline_id.as_str())
+        );
 
         srv.abort();
         let _ = std::fs::remove_dir_all(tmp);

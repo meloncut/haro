@@ -21,6 +21,14 @@ pub enum TurnRole {
     Worker,
 }
 
+/// 当目标会话未匹配到已有 Antigravity 项目（或显式配置的项目 ID 在本机不存在）时，
+/// 自动查找或默认创建的项目规格（项目显示名 + 绑定根目录）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultProjectSpec {
+    pub name: String,
+    pub root_dir: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
     pub existing_session_id: Option<String>,
@@ -33,6 +41,8 @@ pub struct TurnRequest {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub project_id: Option<String>,
+    /// 可选：本地未命中或显式项目 ID 失效时用于自动查找/默认创建的项目目标。
+    pub default_project: Option<DefaultProjectSpec>,
     pub tags: Vec<String>,
     /// 是否强制物理只读隔离（为 true 时禁止修改文件与执行写命令；不支持物理只读的底座必须硬拒绝）。
     pub readonly_sandbox: bool,
