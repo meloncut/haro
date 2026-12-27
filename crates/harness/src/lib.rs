@@ -284,8 +284,104 @@ pub(crate) fn find_in_path(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn unwrap_windows_batch_shim(bin: &std::path::Path) -> Option<(PathBuf, Vec<String>)> {
+    let ext = bin.extension()?.to_str()?.to_ascii_lowercase();
+    if ext != "bat" && ext != "cmd" {
+        return None;
+    }
+    let raw = std::fs::read_to_string(bin).ok()?;
+    let parent = bin.parent().unwrap_or_else(|| std::path::Path::new("."));
+
+    // 1. npm-style .cmd shim: "%_prog%"  "%dp0%\node_modules\...\cli.js" %*
+    if raw.contains("%dp0%") && raw.contains("%*") {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(pos) = trimmed.find("%dp0%") {
+                let after = &trimmed[pos + 5..];
+                let end = after.find('"').unwrap_or(after.len());
+                let rel = after[..end].trim_start_matches(['\\', '/']);
+                if !rel.is_empty() {
+                    let script = parent.join(rel);
+                    if script.is_file() {
+                        let local_node = parent.join("node.exe");
+                        let node_bin = if local_node.is_file() {
+                            Some(local_node)
+                        } else {
+                            find_in_path(&["node"])
+                        };
+                        if let Some(node) = node_bin {
+                            return Some((node, vec![script.to_string_lossy().to_string()]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Direct wrapper .bat: "C:\...\language_server.exe" agentapi %*
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('@') || trimmed.to_ascii_lowercase().starts_with("rem ") {
+            continue;
+        }
+        if !trimmed.ends_with("%*") {
+            continue;
+        }
+        let without_wildcard = trimmed.trim_end_matches("%*").trim();
+        let (exe_str, rest) = if let Some(after_quote) = without_wildcard.strip_prefix('"') {
+            let Some(close) = after_quote.find('"') else {
+                continue;
+            };
+            (&after_quote[..close], after_quote[close + 1..].trim())
+        } else {
+            let mut parts = without_wildcard.splitn(2, char::is_whitespace);
+            let first = parts.next().unwrap_or("");
+            let tail = parts.next().unwrap_or("").trim();
+            (first, tail)
+        };
+        let exe_path = PathBuf::from(exe_str);
+        if exe_path.is_file()
+            && exe_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            let prefix_args: Vec<String> = rest
+                .split_whitespace()
+                .map(|s| s.trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            return Some((exe_path, prefix_args));
+        }
+    }
+    None
+}
+
+/// 跨平台构造异步子进程命令：在 Windows 上自动解包 `.bat`/`.cmd` 封装脚本直调底层原生 `.exe`
+/// （避免 Rust CVE-2024-24576 限制对带换行符参数报 `batch file arguments are invalid`），并隐藏控制台黑框。
+pub(crate) fn build_native_command(bin: &std::path::Path) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = if let Some((exe, prefix_args)) = unwrap_windows_batch_shim(bin) {
+            let mut c = tokio::process::Command::new(exe);
+            c.args(prefix_args);
+            c
+        } else {
+            tokio::process::Command::new(bin)
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::process::Command::new(bin)
+    }
+}
+
 pub(crate) async fn read_cmd_version(bin: &PathBuf, arg: &str) -> Option<String> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = build_native_command(bin);
     cmd.arg(arg).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(3), cmd.output())
         .await
@@ -485,5 +581,44 @@ mod tests {
         let tail = stderr_task.await.unwrap();
         assert!(tail.len() <= 8 * 1024);
         assert!(!tail.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unwraps_windows_agentapi_bat_and_npm_cmd_shims() {
+        let tmp = std::env::temp_dir().join(format!("haro-shim-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("node_modules/@openai/codex/bin")).unwrap();
+
+        // 1. agentapi.bat -> language_server.exe agentapi
+        let fake_ls = tmp.join("language_server.exe");
+        std::fs::write(&fake_ls, b"MZ").unwrap();
+        let bat = tmp.join("agentapi.bat");
+        std::fs::write(
+            &bat,
+            format!("@echo off\r\n\"{}\" agentapi %*\r\n", fake_ls.display()),
+        )
+        .unwrap();
+        let (exe, prefix) = super::unwrap_windows_batch_shim(&bat).expect("must unwrap agentapi.bat");
+        assert_eq!(exe, fake_ls);
+        assert_eq!(prefix, vec!["agentapi"]);
+
+        // 2. codex.cmd -> node.exe codex.js
+        let fake_node = tmp.join("node.exe");
+        std::fs::write(&fake_node, b"MZ").unwrap();
+        let fake_js = tmp.join("node_modules/@openai/codex/bin/codex.js");
+        std::fs::write(&fake_js, b"// codex").unwrap();
+        let cmd = tmp.join("codex.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        let (node_exe, js_args) = super::unwrap_windows_batch_shim(&cmd).expect("must unwrap codex.cmd");
+        assert_eq!(node_exe, fake_node);
+        assert_eq!(js_args.len(), 1);
+        assert!(js_args[0].ends_with("codex.js"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

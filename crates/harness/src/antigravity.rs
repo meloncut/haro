@@ -1249,7 +1249,7 @@ impl AntigravityHarness {
         args: &[String],
         explicit_project_id: Option<&str>,
     ) -> Command {
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::build_native_command(bin);
         let cleaned = if let Some(ref custom) = self.env_override {
             clean_agentapi_env_pairs(custom.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         } else {

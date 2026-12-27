@@ -387,7 +387,7 @@ impl ClaudeCodeHarness {
         existing_sid: Option<&str>,
         prompt_text: &str,
     ) -> Command {
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::build_native_command(bin);
         cmd.env_remove("WECOM_HUB_TOKEN")
             .env_remove("WECOM_HUB_URL")
             .env_remove("WECOM_HUB_MCP_SOCK")
@@ -945,6 +945,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn run_turn_falls_back_when_resume_session_missing_and_fails_on_non_missing_error() {
         use std::os::unix::fs::PermissionsExt;

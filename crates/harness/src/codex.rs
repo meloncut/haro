@@ -410,7 +410,7 @@ impl CodexHarness {
         prompt_text: &str,
         mcp_bin: Option<&Path>,
     ) -> Command {
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::build_native_command(bin);
         cmd.env_remove("WECOM_HUB_TOKEN");
         cmd.env_remove("WECOM_HUB_URL");
         cmd.env_remove("WECOM_HUB_MCP_SOCK");
@@ -491,7 +491,7 @@ impl CodexHarness {
         bin: &Path,
         codex_home: &Path,
     ) -> Option<CodexModelCatalog> {
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::build_native_command(bin);
         cmd.arg("app-server")
             .arg("--listen")
             .arg("stdio://")
@@ -933,7 +933,8 @@ impl Harness for CodexHarness {
         let id = crate::normalize_session_id_for_prefix(Some(session_id), "codex:")
             .ok_or_else(|| anyhow!("会话编号无效"))?;
         uuid::Uuid::parse_str(&id)?;
-        let mut command = Command::new(self.binary().ok_or_else(|| anyhow!("未找到 Codex"))?);
+        let bin = self.binary().ok_or_else(|| anyhow!("未找到 Codex"))?;
+        let mut command = crate::build_native_command(&bin);
         command
             .arg(if archived { "archive" } else { "unarchive" })
             .arg(&id)
@@ -956,7 +957,7 @@ impl Harness for CodexHarness {
             .binary()
             .ok_or_else(|| anyhow!("本机未找到 Codex 可执行文件"))?;
         for subcmd in ["archive", "unarchive"] {
-            let mut cmd = Command::new(&bin);
+            let mut cmd = crate::build_native_command(&bin);
             cmd.arg(subcmd).arg("--help").kill_on_drop(true);
             let out = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await??;
             if !out.status.success() {
@@ -1293,6 +1294,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn run_turn_handles_over_64kb_stderr_without_deadlock() {
         use std::os::unix::fs::PermissionsExt;
@@ -1337,6 +1339,7 @@ PY
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn private_deadlines() {
         use std::os::unix::fs::PermissionsExt;
@@ -1452,6 +1455,7 @@ PY
         assert!(!bad_args.iter().any(|a| a.contains("model_reasoning_effort")));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn probe_reads_app_server_model_list_and_falls_back_to_models_cache() {
         use std::os::unix::fs::PermissionsExt;
@@ -1569,6 +1573,7 @@ fi
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn run_turn_falls_back_when_resume_thread_missing_and_fails_on_non_missing_error() {
         use std::os::unix::fs::PermissionsExt;
