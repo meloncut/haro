@@ -1196,6 +1196,95 @@ fn parse_antigravity_available_models(val: &Value) -> Option<AntigravityModelCat
     })
 }
 
+const GATEKEEPER_MODELS_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone)]
+struct AntigravityGatekeeperModels {
+    model_enums: HashMap<String, String>,
+    flash_lite_enum: Option<String>,
+    flash_enum: Option<String>,
+}
+
+fn parse_antigravity_gatekeeper_models(val: &Value) -> Option<AntigravityGatekeeperModels> {
+    let root = val.get("response").unwrap_or(val);
+    let models_obj = root.get("models").and_then(Value::as_object)?;
+    let mut model_enums = HashMap::new();
+    for (id, entry) in models_obj {
+        if let Some(enum_name) = entry
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            model_enums.insert(id.clone(), enum_name.to_string());
+        }
+    }
+    if model_enums.is_empty() {
+        return None;
+    }
+    let pick_tiered = |tier_key: &str, fallbacks: &[&str]| -> Option<String> {
+        if let Some(ids) = root
+            .pointer(&format!("/tieredModelIds/{tier_key}"))
+            .and_then(Value::as_array)
+        {
+            for id in ids.iter().filter_map(Value::as_str) {
+                if let Some(enum_name) = model_enums.get(id) {
+                    return Some(enum_name.clone());
+                }
+            }
+        }
+        for id in fallbacks {
+            if let Some(enum_name) = model_enums.get(*id) {
+                return Some(enum_name.clone());
+            }
+        }
+        None
+    };
+    let flash_lite_enum = pick_tiered(
+        "flashLite",
+        &[
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+        ],
+    );
+    let flash_enum = pick_tiered("flash", &["gemini-3-flash", "gemini-2.5-flash"]);
+    Some(AntigravityGatekeeperModels {
+        model_enums,
+        flash_lite_enum,
+        flash_enum,
+    })
+}
+
+fn resolve_gatekeeper_model_enum(
+    requested: &str,
+    catalog: &AntigravityGatekeeperModels,
+) -> Result<String> {
+    let clean = requested.trim();
+    anyhow::ensure!(
+        haro_core::is_valid_model_or_effort_token(clean),
+        "门卫模型名无效"
+    );
+    if clean.starts_with("MODEL_") {
+        return Ok(clean.to_string());
+    }
+    match clean {
+        "flash_lite" | "flash-lite" => catalog
+            .flash_lite_enum
+            .clone()
+            .ok_or_else(|| anyhow!("本机 Antigravity 模型目录缺少 flash_lite 轻量门卫模型")),
+        "flash" => catalog
+            .flash_enum
+            .clone()
+            .ok_or_else(|| anyhow!("本机 Antigravity 模型目录缺少 flash 门卫模型")),
+        _ => catalog
+            .model_enums
+            .get(clean)
+            .cloned()
+            .ok_or_else(|| anyhow!("本机 Antigravity 模型目录中未找到门卫模型: {clean}")),
+    }
+}
+
 fn is_already_suffixed_variant(model_id: &str) -> bool {
     ["-low", "-medium", "-high", "-xhigh", "-max"]
         .iter()
@@ -1260,6 +1349,7 @@ pub struct AntigravityHarness {
     mcp_refresh_state: Arc<Mutex<McpRefreshTracker>>,
     mcp_config_override: Option<PathBuf>,
     model_catalog_cache: Arc<Mutex<Option<AntigravityModelCatalog>>>,
+    gatekeeper_models_cache: Arc<Mutex<Option<(Instant, String, AntigravityGatekeeperModels)>>>,
 }
 
 impl Default for AntigravityHarness {
@@ -1294,6 +1384,7 @@ impl AntigravityHarness {
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
+            gatekeeper_models_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1323,6 +1414,7 @@ impl AntigravityHarness {
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
+            gatekeeper_models_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -2512,6 +2604,31 @@ impl AntigravityHarness {
         }
     }
 
+    async fn fetch_gatekeeper_models(&self, addr: &str) -> Result<AntigravityGatekeeperModels> {
+        if let Ok(guard) = self.gatekeeper_models_cache.lock()
+            && let Some((ts, cached_addr, catalog)) = guard.as_ref()
+            && cached_addr == addr
+            && ts.elapsed() < GATEKEEPER_MODELS_TTL
+        {
+            return Ok(catalog.clone());
+        }
+        let avail = self
+            .rpc_service(
+                "exa.language_server_pb.LanguageServerService",
+                "GetAvailableModels",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|e| anyhow!("读取 Antigravity 模型列表失败: {}", e.message))?;
+        let parsed = parse_antigravity_gatekeeper_models(&avail)
+            .ok_or_else(|| anyhow!("Antigravity 模型列表格式无效"))?;
+        if let Ok(mut guard) = self.gatekeeper_models_cache.lock() {
+            *guard = Some((Instant::now(), addr.to_string(), parsed.clone()));
+        }
+        Ok(parsed)
+    }
+
     async fn fetch_live_model_catalog(&self) -> Option<AntigravityModelCatalog> {
         self.ls_credentials()?;
         if let Ok(cfg) = self
@@ -2592,6 +2709,39 @@ enum LsFullyIdleProbe {
 impl Harness for AntigravityHarness {
     fn kind(&self) -> HarnessKind {
         HarnessKind::Antigravity
+    }
+
+    async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
+        anyhow::ensure!(prompt.chars().count() <= 4000, "门卫输入超限");
+        let (addr, _) = self
+            .ls_credentials()
+            .ok_or_else(|| anyhow!("未检测到运行中的 Antigravity LanguageServer"))?;
+        let catalog = self.fetch_gatekeeper_models(&addr).await?;
+        let model_enum = resolve_gatekeeper_model_enum(model, &catalog)?;
+        let resp = self
+            .rpc_service(
+                "exa.language_server_pb.LanguageServerService",
+                "GetModelResponse",
+                json!({
+                    "prompt": prompt,
+                    "systemPrompt": crate::gatekeeper::system_prompt(),
+                    "model": model_enum,
+                }),
+                Duration::from_secs(12),
+            )
+            .await
+            .map_err(|e| anyhow!("Antigravity 门卫调用失败: {}", e.message))?;
+        if resp
+            .get("toolCalls")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+        {
+            bail!("门卫意外请求了工具");
+        }
+        resp.get("response")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("门卫缺少结果"))
     }
 
     async fn archive_state(&self, session_id: &str) -> Result<Option<bool>> {
@@ -5167,6 +5317,7 @@ mod tests {
             mcp_refresh_state: Arc::new(Mutex::new(McpRefreshTracker::default())),
             mcp_config_override: None,
             model_catalog_cache: Arc::new(Mutex::new(None)),
+            gatekeeper_models_cache: Arc::new(Mutex::new(None)),
         };
         // 通过 daemon/hub_*.json 发现时（即便外层环境设过其它地址，先测试 discover_daemon_ls_credentials 直接命中）
         let discovered = daemon_harness.discover_daemon_ls_credentials();
@@ -5746,5 +5897,112 @@ mod archive_parser_tests {
         assert_eq!(parse_archive_annotation("title:'archived: true' archived:false"),Some(false));
         assert_eq!(parse_archive_annotation("title:\"x\" // archived: true\narchived: false"),Some(false));
         assert_eq!(parse_archive_annotation("title:\"x\" archived: true archival_status_timestamp: { seconds: 1 }"),Some(true));
+    }
+}
+
+#[cfg(test)]
+mod gatekeeper_rpc_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn gatekeeper_uses_stateless_get_model_response_with_cached_catalog_and_fails_closed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let avail_calls = Arc::new(AtomicUsize::new(0));
+        let model_calls = Arc::new(AtomicUsize::new(0));
+        let captured_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let return_tool_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let ac = avail_calls.clone();
+        let mc = model_calls.clone();
+        let cb = captured_bodies.clone();
+        let rtc = return_tool_call.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let ac = ac.clone();
+                let mc = mc.clone();
+                let cb = cb.clone();
+                let rtc = rtc.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let body = if req.contains("GetAvailableModels") {
+                        ac.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "response": {
+                                "tieredModelIds": {
+                                    "flashLite": ["gemini-3.5-flash-lite"],
+                                    "flash": ["gemini-3-flash"]
+                                },
+                                "models": {
+                                    "gemini-3.5-flash-lite": { "model": "MODEL_PLACEHOLDER_M198" },
+                                    "gemini-3-flash": { "model": "MODEL_PLACEHOLDER_M18" },
+                                    "gemini-4-neon-high": { "model": "MODEL_PLACEHOLDER_M532" }
+                                }
+                            }
+                        })
+                        .to_string()
+                    } else if req.contains("GetModelResponse") {
+                        mc.fetch_add(1, Ordering::SeqCst);
+                        if let Some((_, b)) = req.split_once("\r\n\r\n") {
+                            cb.lock().unwrap().push(b.to_string());
+                        }
+                        if rtc.load(Ordering::SeqCst) {
+                            json!({ "response": "REPLY", "toolCalls": [{ "name": "shell" }] }).to_string()
+                        } else {
+                            json!({ "response": "REPLY" }).to_string()
+                        }
+                    } else {
+                        panic!("unexpected RPC path in gatekeeper test: {req}");
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let harness = AntigravityHarness::with_test_config(
+            std::env::temp_dir(),
+            None,
+            Some((addr.to_string(), "test-csrf".into())),
+            None,
+            None,
+        );
+        let first = harness.run_gatekeeper("flash_lite", "测试求助").await.unwrap();
+        assert_eq!(first, "REPLY");
+        let second = harness
+            .run_gatekeeper("gemini-3.5-flash-lite", "再次判断")
+            .await
+            .unwrap();
+        assert_eq!(second, "REPLY");
+        assert_eq!(avail_calls.load(Ordering::SeqCst), 1, "model list must be cached");
+        assert_eq!(model_calls.load(Ordering::SeqCst), 2);
+        let req_json: Value = serde_json::from_str(&captured_bodies.lock().unwrap()[0]).unwrap();
+        assert_eq!(req_json["model"].as_str(), Some("MODEL_PLACEHOLDER_M198"));
+        assert_eq!(
+            req_json["systemPrompt"].as_str(),
+            Some(crate::gatekeeper::system_prompt())
+        );
+        assert_eq!(req_json["prompt"].as_str(), Some("测试求助"));
+
+        // 未知模型名必须报错，不得悄悄回退到昂贵模型
+        assert!(harness.run_gatekeeper("nonexistent-model", "test").await.is_err());
+
+        // 返回 toolCalls 时必须 fail-closed
+        return_tool_call.store(true, Ordering::SeqCst);
+        assert!(harness.run_gatekeeper("flash_lite", "test").await.is_err());
+
+        srv.abort();
     }
 }

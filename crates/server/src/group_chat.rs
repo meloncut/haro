@@ -56,7 +56,11 @@ pub(super) async fn get_config(
             ok(
                 json!({"bot_id":bot.id,"config":config,"gatekeeper_engine":engine,
                 "default_gatekeeper_model":haro_harness::gatekeeper::default_model(engine),
-                "gatekeeper_note":if engine==HarnessKind::Antigravity {"本机尚未验证 Antigravity 无会话门卫接口；智能插话会安全跳过，@ 回复正常"} else {"门卫失败或超时会跳过；需确认所选模型在本机可用"}}),
+                "gatekeeper_note":match engine {
+                    HarnessKind::Antigravity => "默认使用 Antigravity 原生无会话 RPC（flash_lite / gemini-3.5-flash-lite），失败或超时会安全跳过；@ 回复正常",
+                    HarnessKind::Codex => "默认使用 Codex 无会话模式（gpt-6-luna low），失败或超时会安全跳过；@ 回复正常",
+                    _ => "门卫失败或超时会安全跳过；需确认所选模型在本机可用",
+                }}),
             )
         }
         Err(_) => err(500, "群配置读取失败"),

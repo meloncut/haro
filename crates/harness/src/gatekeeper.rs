@@ -8,9 +8,13 @@ use tokio::process::Command;
 pub fn default_model(kind: HarnessKind) -> &'static str {
     match kind {
         HarnessKind::Antigravity => "flash_lite",
-        HarnessKind::Codex => "mini",
+        HarnessKind::Codex => "gpt-6-luna",
         HarnessKind::ClaudeCode => "haiku",
     }
+}
+
+pub fn system_prompt() -> &'static str {
+    include_str!("../../../ui/gatekeeper-instructions.txt").trim()
 }
 
 fn command(kind: HarnessKind, bin: &Path, model: &str) -> Result<Command> {
@@ -127,7 +131,7 @@ fn command(kind: HarnessKind, bin: &Path, model: &str) -> Result<Command> {
                 "Only classify the supplied text. Output exactly REPLY or SKIP. No tools.",
             ]);
         }
-        HarnessKind::Antigravity => bail!("本机 Antigravity 尚无可验证的无会话门卫接口"),
+        HarnessKind::Antigravity => bail!("Antigravity 门卫走原生 GetModelResponse RPC，不支持 CLI 模式"),
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -190,6 +194,8 @@ fn parse_cli_output(kind: HarnessKind, raw: &str) -> Result<String> {
                 let kind = item["type"].as_str().unwrap_or("");
                 if kind == "agent_message" {
                     result = item["text"].as_str().map(str::to_owned);
+                } else if kind == "error" && item["severity"].as_str() == Some("warning") {
+                    // Codex 0.180 emits a non-fatal warning item when optional hosts like code_mode_host are disabled.
                 } else if kind != "reasoning" {
                     bail!("门卫意外请求了工具");
                 }
@@ -245,13 +251,20 @@ mod tests {
     fn malformed_incomplete_and_tool_outputs_fail_closed() {
         let good = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"REPLY\"}}\n{\"type\":\"turn.completed\"}";
         assert_eq!(parse_cli_output(HarnessKind::Codex, good).unwrap(), "REPLY");
+        let with_warning = "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"severity\":\"warning\",\"message\":\"Code Mode is unavailable\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"SKIP\"}}\n{\"type\":\"turn.completed\"}";
+        assert_eq!(
+            parse_cli_output(HarnessKind::Codex, with_warning).unwrap(),
+            "SKIP"
+        );
         for raw in [
             "REPLY",
             "{}",
             "{\"type\":\"turn.failed\"}",
             "{\"type\":\"item.completed\",\"item\":{\"type\":\"mcp_tool_call\"}}",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"severity\":\"error\",\"message\":\"boom\"}}",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"missing severity\"}}",
         ] {
-            assert!(parse_cli_output(HarnessKind::Codex, raw).is_err());
+            assert!(parse_cli_output(HarnessKind::Codex, raw).is_err(), "{raw}");
         }
         assert_eq!(
             parse_cli_output(HarnessKind::ClaudeCode, "{\"result\":\"SKIP\"}").unwrap(),
@@ -264,5 +277,7 @@ mod tests {
             )
             .is_err()
         );
+        assert!(!system_prompt().is_empty());
+        assert_eq!(default_model(HarnessKind::Codex), "gpt-6-luna");
     }
 }

@@ -881,15 +881,29 @@ impl Drop for PrivateGroup {
     }
 }
 
+fn select_codex_gatekeeper_model(model: &str, catalog: &[ModelOption]) -> Result<String> {
+    if matches!(model, "mini" | "luna") {
+        catalog
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case("gpt-6-luna"))
+            .or_else(|| {
+                catalog
+                    .iter()
+                    .find(|m| m.id.to_ascii_lowercase().contains("luna"))
+            })
+            .map(|m| m.id.clone())
+            .ok_or_else(|| anyhow!("本机 Codex 模型目录没有可用 luna 轻量门卫模型；请配置门卫模型"))
+    } else {
+        Ok(model.to_string())
+    }
+}
+
 #[async_trait]
 impl Harness for CodexHarness {
     async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
-        let bin=self.binary().ok_or_else(||anyhow!("未安装 Codex"))?;
-        let selected=if model=="mini" {
-            self.resolve_fast_catalog().models.into_iter().find(|m|m.id.to_ascii_lowercase().contains("mini"))
-                .map(|m|m.id).ok_or_else(||anyhow!("本机 Codex 模型目录没有可用 mini；请配置门卫模型"))?
-        } else {model.to_string()};
-        crate::gatekeeper::run_cli(HarnessKind::Codex,&bin,&selected,prompt).await
+        let bin = self.binary().ok_or_else(|| anyhow!("未安装 Codex"))?;
+        let selected = select_codex_gatekeeper_model(model, &self.resolve_fast_catalog().models)?;
+        crate::gatekeeper::run_cli(HarnessKind::Codex, &bin, &selected, prompt).await
     }
     fn kind(&self) -> HarnessKind {
         HarnessKind::Codex
@@ -1683,5 +1697,32 @@ PY
         ));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gatekeeper_alias_prefers_gpt_6_luna_and_never_falls_back_to_expensive_model() {
+        let mk = |id: &str| ModelOption {
+            id: id.into(),
+            label: id.into(),
+            family: "codex".into(),
+            description: String::new(),
+            is_default: false,
+            supported_efforts: vec![],
+            default_effort: None,
+        };
+        let models = vec![mk("gpt-6.3-astra"), mk("gpt-5.6-luna"), mk("gpt-6-luna")];
+        assert_eq!(
+            select_codex_gatekeeper_model("mini", &models).unwrap(),
+            "gpt-6-luna"
+        );
+        assert_eq!(
+            select_codex_gatekeeper_model("luna", &models).unwrap(),
+            "gpt-6-luna"
+        );
+        assert_eq!(
+            select_codex_gatekeeper_model("gpt-6.2-sol", &models).unwrap(),
+            "gpt-6.2-sol"
+        );
+        assert!(select_codex_gatekeeper_model("mini", &[mk("gpt-6.3-astra")]).is_err());
     }
 }
