@@ -28,6 +28,7 @@ use haro_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
 
 mod approval;
 mod group_send;
+mod group_funnel;
 mod intent;
 
 const SESSION_STATE_TTL: Duration = Duration::from_secs(7_200);
@@ -450,11 +451,7 @@ pub(crate) fn format_permission_rules_block(perm: &EffectivePermission) -> Strin
     )
 }
 
-const NOISE_WORDS: &[&str] = &[
-    "收到", "收到谢谢", "好的", "好", "ok", "okay", "+1", "1", "111", "谢谢", "辛苦了", "哈哈",
-    "哈哈哈", "[表情]", "[图片]",
-];
-const URGENT_KEYWORDS: &[&str] = &["线上故障", "生产报错", "紧急排查", "服务挂了", "p0故障"];
+
 
 /// 一窗一总管并发调度器：统一处理消息入口、三层保密墙、防抖合批、MCP 工具动作与多 Harness 路由。
 #[derive(Clone)]
@@ -475,6 +472,8 @@ pub struct Orchestrator {
     active_story_batches: Arc<Mutex<HashMap<String,(i64,i64)>>>,
     pending_batches: Arc<Mutex<HashMap<String, Vec<Message>>>>,
     debounce_timers: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    group_states: Arc<Mutex<HashMap<String, group_funnel::GroupState>>>,
+    group_generation: Arc<AtomicU64>,
     task_seq: Arc<AtomicU64>,
     active_relays: Arc<Mutex<HashMap<String, RelayContext>>>,
     active_desktop_turns: Arc<Mutex<HashSet<String>>>,
@@ -526,6 +525,8 @@ impl Orchestrator {
             active_story_batches: Arc::new(Mutex::new(HashMap::new())),
             pending_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_timers: Arc::new(Mutex::new(HashMap::new())),
+            group_states: Default::default(),
+            group_generation: Default::default(),
             task_seq: Arc::new(AtomicU64::new(0)),
             active_relays: Arc::new(Mutex::new(HashMap::new())),
             active_desktop_turns: Arc::new(Mutex::new(HashSet::new())),
@@ -836,7 +837,7 @@ impl Orchestrator {
             }
         }
         let bot = self.bot_for_session(&settings, &session_key);
-        let mentioned = msg.is_mentioned || msg.content.contains(&format!("@{}", bot.name));
+        let mentioned = msg.is_mentioned;
         let default_tier = self.resolve_tier(&settings, &bot, &msg);
 
         // 1. 仅真实渠道（排除 simulator/sim_ 测试窗口）附带非裸 ID 真实人名/群名时才持久化进 contacts
@@ -1027,16 +1028,8 @@ impl Orchestrator {
         if let Some(result) = self.handle_approval(&msg, &session, inserted.id).await {
             return result;
         }
-        let normalized = msg.content.trim().to_lowercase();
-        if !mentioned && msg.chat_type == ChatType::Group && NOISE_WORDS.contains(&normalized.as_str())
-        {
-            return json!({"status": "buffered_noise_filtered", "session_key": session_key});
-        }
-        if msg.chat_type == ChatType::Group && session.reply_mode == ReplyMode::MentionOnly {
-            let urgent = URGENT_KEYWORDS.iter().any(|kw| normalized.contains(kw));
-            if !mentioned && !urgent {
-                return json!({"status": "buffered_group_context", "session_key": session_key});
-            }
+        if msg.chat_type == ChatType::Group {
+            return self.schedule_group_message(&bot, &session, inserted, flush_immediately).await;
         }
 
         let batch_key = sched_key(resolved_bot_id, &session_key);
@@ -1696,14 +1689,14 @@ impl Orchestrator {
         let bid_for_progress = bot.id.clone();
         let sk_for_progress = session.session_key.clone();
         let hooks = TurnHooks {
-            on_session_ready: self.make_session_persist_hook(
+            on_session_ready: if session.chat_type == ChatType::Group { None } else { self.make_session_persist_hook(
                 &bot.id,
                 is_primary_bot,
                 &session.session_key,
                 db_expected_prev_sid,
                 mcp_sig_to_bind.clone(),
                 mcp_relay_at,
-            ),
+            ) },
             on_progress: if stream_started || emit_desktop_progress {
                 Some(Arc::new(move |status_text| {
                     if stream_started {
@@ -1774,6 +1767,7 @@ impl Orchestrator {
 
         let res = match engine.run_turn(req, hooks).await {
             Err(err) if err.is::<haro_harness::antigravity::ReplyTimeout>() => {
+                if session.chat_type == ChatType::Group { return Ok(("NO_REPLY".into(), String::new())); }
                 warn!("总管等待回复超时，机器人 {}，总上限 {} 秒，空闲上限 {:?} 秒", bot.id, hard, idle);
                 return Ok((timeout_reply(lease_guard.as_ref()), String::new()));
             }
@@ -1811,6 +1805,10 @@ impl Orchestrator {
                 warn!("同步总管 MCP 版本标记失败：{e}");
             }
         }
+        // Keep the latest group conversation link visible, but never resume it or attach DM memory.
+        if session.chat_type == ChatType::Group {
+            return Ok((res.reply_text, final_sid));
+        }
         if session.last_memory_hash.as_deref() != Some(current_mem_hash.as_str()) {
             self.store.update_bot_session_memory_hash(
                 &bot.id,
@@ -1845,6 +1843,18 @@ impl Orchestrator {
         handover_note: Option<&str>,
     ) -> (String, Option<String>, String) {
         let settings = self.settings();
+        if session.chat_type == ChatType::Group {
+            let cfg=self.store.group_chat_config(&bot.id,&session.session_key).unwrap_or_default();
+            let mut messages=self.store.group_context(&bot.id,settings.is_primary_bot_id(&bot.id),&session.session_key,cfg.context_limit);
+            for message in &mut messages {
+                let hint=haro_channels::incoming::hint(message);
+                message.content.push_str(&hint);
+            }
+            let context=haro_core::group_chat::bounded_group_context(&messages,cfg.context_limit,4000);
+            let permission=self.resolve_session_permission(bot,session,None);
+            let prompt=haro_core::group_chat::group_reply_prompt(&bot.name,&cfg.role,&format_permission_rules_block(&permission),&context);
+            return (prompt,None,String::new());
+        }
         let contacts = self.store.contacts_map();
         let eff_perm = self.resolve_session_permission(bot, session, None);
         let eff_tier = eff_perm.trust_tier;

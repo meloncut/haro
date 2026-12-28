@@ -883,6 +883,14 @@ impl Drop for PrivateGroup {
 
 #[async_trait]
 impl Harness for CodexHarness {
+    async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
+        let bin=self.binary().ok_or_else(||anyhow!("未安装 Codex"))?;
+        let selected=if model=="mini" {
+            self.resolve_fast_catalog().models.into_iter().find(|m|m.id.to_ascii_lowercase().contains("mini"))
+                .map(|m|m.id).ok_or_else(||anyhow!("本机 Codex 模型目录没有可用 mini；请配置门卫模型"))?
+        } else {model.to_string()};
+        crate::gatekeeper::run_cli(HarnessKind::Codex,&bin,&selected,prompt).await
+    }
     fn kind(&self) -> HarnessKind {
         HarnessKind::Codex
     }

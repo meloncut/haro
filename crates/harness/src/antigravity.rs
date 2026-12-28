@@ -3859,10 +3859,16 @@ mod tests {
             Some(fake_bin),
             Some(polluted_env),
         );
-        harness
-            .send_followup("00000000-0000-4000-8000-000000000001", "你好", "flash")
-            .await
-            .unwrap();
+        #[cfg(unix)]
+        harness.send_followup("00000000-0000-4000-8000-000000000001", "你好", "flash").await.unwrap();
+        #[cfg(windows)]
+        {
+            let shell=PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            let script=format!("Get-ChildItem Env: | Where-Object {{ $_.Name -eq 'KEEP_ME' -or $_.Name -like 'ANTIGRAVITY_*' }} | ForEach-Object {{ $_.Name + '=' + $_.Value }} | Set-Content -Encoding utf8 -LiteralPath '{}'",env_dump.to_string_lossy().replace('\'',"''"));
+            let mut cmd=harness.build_agentapi_command(&shell,&["-NoProfile".into(),"-Command".into(),script],None);
+            cmd.env("SystemRoot",std::env::var("SystemRoot").unwrap());
+            assert!(cmd.output().await.unwrap().status.success());
+        }
 
         let dumped = std::fs::read_to_string(&env_dump).unwrap();
         assert!(!dumped.contains("ANTIGRAVITY_AGENT="));

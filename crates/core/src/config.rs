@@ -2621,28 +2621,28 @@ mod tests {
         let b1 = simple.primary_bot_profile();
         assert_eq!(simple.effective_workspace_root(Some(&b1)), "/tmp/haro-alice");
         assert_eq!(
-            simple.effective_orchestrator_workspace(Some(&b1)),
+            simple.effective_orchestrator_workspace(Some(&b1)).replace('\\', "/"),
             "/tmp/haro-alice/conversations/orchestrator"
         );
         assert_eq!(
-            simple.effective_tasks_workspace_root(Some(&b1)),
+            simple.effective_tasks_workspace_root(Some(&b1)).replace('\\', "/"),
             "/tmp/haro-alice/tasks"
         );
         assert_eq!(
-            simple.effective_personas_dir(Some(&b1)),
+            simple.effective_personas_dir(Some(&b1)).replace('\\', "/"),
             "/tmp/haro-alice/conversations/personas"
         );
         assert_eq!(
             simple
                 .effective_repositories_root_with_dev_config(Some(&b1), None)
-                .as_deref(),
+                .map(|p| p.replace('\\', "/")).as_deref(),
             Some("/tmp/haro-alice/code-repos")
         );
         // 统一便携工作空间总目录优先级高于旧 dev_config，防止跨仓/跨环境迁移串库
         assert_eq!(
             simple
                 .effective_repositories_root_with_dev_config(Some(&b1), Some(&dev_cfg))
-                .as_deref(),
+                .map(|p| p.replace('\\', "/")).as_deref(),
             Some("/tmp/haro-alice/code-repos")
         );
 
@@ -2653,11 +2653,11 @@ mod tests {
         second_bot.name = "运维分身".into();
         multi.bots.push(second_bot.clone());
         assert_eq!(
-            multi.effective_orchestrator_workspace(Some(&b1)),
+            multi.effective_orchestrator_workspace(Some(&b1)).replace('\\', "/"),
             "/tmp/haro-alice/conversations/orchestrator"
         );
         assert_eq!(
-            multi.effective_orchestrator_workspace(Some(&second_bot)),
+            multi.effective_orchestrator_workspace(Some(&second_bot)).replace('\\', "/"),
             "/tmp/haro-alice/conversations/bot-ops-helper"
         );
 
@@ -2668,7 +2668,7 @@ mod tests {
         custom.sync_runtime_from_primary_bot();
         let b2 = custom.primary_bot_profile();
         assert_eq!(
-            custom.effective_orchestrator_workspace(Some(&b2)),
+            custom.effective_orchestrator_workspace(Some(&b2)).replace('\\', "/"),
             "/tmp/haro-alice/conversations/orchestrator"
         );
         assert_eq!(
@@ -2792,7 +2792,7 @@ mod tests {
         settings.bots.push(bot3.clone());
         settings.sync_runtime_from_primary_bot();
 
-        let expected_host_repo = format!("{}/code-repos", settings.default_workspace_root());
+        let expected_host_repo = std::path::Path::new(&settings.default_workspace_root()).join("code-repos").to_string_lossy().to_string();
         assert_ne!(settings.default_workspace_root(), "/tmp/bot1-custom-ws");
         assert_eq!(
             settings.effective_repositories_root_with_dev_config(Some(&bot3), None),
@@ -2835,7 +2835,7 @@ mod tests {
             legacy_no_dev.effective_repositories_root_with_dev_config(
                 Some(&legacy_no_dev.bots[0]),
                 None
-            ),
+            ).map(|p|p.replace('\\',"/")),
             Some("/Users/alice/ws/code-repos".to_string())
         );
 

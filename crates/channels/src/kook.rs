@@ -1027,14 +1027,18 @@ pub fn parse_kook_event(
     data: &KookEventData,
     bot_id: &str,
 ) -> Option<InboundMessage> {
+    parse_kook_event_inner(data, bot_id, false)
+}
+
+fn parse_kook_event_inner(data: &KookEventData, bot_id: &str, history: bool) -> Option<InboundMessage> {
     // 忽略系统事件 (255) 与系统账号 ("1")
     if data.msg_type == 255 || data.author_id.trim().is_empty() || data.author_id == "1" {
         return None;
     }
-    if !bot_id.is_empty() && data.author_id == bot_id {
+    if !history && !bot_id.is_empty() && data.author_id == bot_id {
         return None;
     }
-    if data.extra.author.as_ref().is_some_and(|a| a.bot) {
+    if !history && data.extra.author.as_ref().is_some_and(|a| a.bot) {
         return None;
     }
 
@@ -1144,8 +1148,8 @@ pub fn parse_kook_event(
             (!bot_id.is_empty()
                 && (data.extra.mention.iter().any(|m| m == bot_id)
                     || data.content.contains(&mention_tag)))
-                || data.extra.mention_all
-                || data.extra.mention_here
+                || (!bot_id.is_empty() && data.extra.quote.as_ref()
+                    .and_then(|q|q.pointer("/author/id")).and_then(Value::as_str)==Some(bot_id))
         }
     };
 
@@ -1186,6 +1190,62 @@ pub fn parse_kook_event(
         images,
         direct_sent_ms,
     })
+}
+
+/// HTTP history is normalized through the same media/card/quote parser as live events.
+fn parse_history_item(item: &Value, target: &str, bot_id: &str) -> Option<crate::HistoryMessage> {
+    let id=item.get("id")?.as_str()?.trim();
+    let created_at=item.get("create_at")?.as_i64()?;
+    if id.is_empty() || id.len()>128 || created_at<=0 {return None;}
+    let data:KookEventData=serde_json::from_value(json!({
+        "channel_type":"GROUP", "target_id":target, "type":item.get("type")?,
+        "content":item.get("content")?, "msg_id":id, "msg_timestamp":created_at,
+        "author_id":item.pointer("/author/id")?,
+        "extra":{"author":item.get("author"),"mention":item.get("mention").cloned().unwrap_or(json!([])),
+            "quote":item.get("quote"),"attachments":item.get("attachments")}
+    })).ok()?;
+    Some(crate::HistoryMessage {message:parse_kook_event_inner(&data,bot_id,true)?,created_at,outgoing:data.author_id==bot_id})
+}
+
+async fn fetch_channel_history(http: &reqwest::Client, api_base: &str, token: &str, bot_id: &str, target: &str, limit: usize) -> Result<Vec<crate::HistoryMessage>> {
+    anyhow::ensure!((1..=500).contains(&limit),"历史条数须为 1～500");
+    let target=parse_kook_target_id(target)?;
+    let mut cursor=String::new();
+    let mut seen=std::collections::HashSet::new();
+    let mut items=Vec::new();
+    let mut fetched=0;
+    // At most ten pages even if the server repeats a cursor or sends malformed entries.
+    for _ in 0..10 {
+        let size=(limit-fetched).min(50);
+        let mut query=vec![("target_id",target.clone()),("page_size",size.to_string())];
+        if !cursor.is_empty() {query.push(("msg_id",cursor.clone()));query.push(("flag","before".into()));}
+        let mut response=http.get(format!("{}/message/list",api_base.trim_end_matches('/')))
+            .header("Authorization",format!("Bot {token}")).query(&query).timeout(Duration::from_secs(15))
+            .send().await.map_err(|_|anyhow!("KOOK 历史请求失败"))?;
+        anyhow::ensure!(response.status().is_success(),"KOOK 历史请求返回 HTTP {}",response.status().as_u16());
+        let mut bytes=Vec::new();
+        while let Some(chunk)=response.chunk().await.map_err(|_|anyhow!("KOOK 历史响应中断"))? {
+            anyhow::ensure!(bytes.len()+chunk.len()<=4*1024*1024,"KOOK 历史响应超限");bytes.extend(chunk);
+        }
+        let body:Value=serde_json::from_slice(&bytes).map_err(|_|anyhow!("KOOK 历史响应格式无效"))?;
+        anyhow::ensure!(body["code"].as_i64()==Some(0),"KOOK 历史读取被拒绝，请检查频道权限（code={}）",body["code"].as_i64().unwrap_or(-1));
+        let page=body.pointer("/data/items").and_then(Value::as_array).ok_or_else(||anyhow!("KOOK 历史缺少消息列表"))?;
+        if page.is_empty() {break;}
+        let mut ordered=page.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|v|(v["create_at"].as_i64().unwrap_or(0),v["id"].as_str().unwrap_or("")));
+        let next=ordered.first().and_then(|v|v["id"].as_str()).unwrap_or("").to_string();
+        let mut new_ids=0;
+        for item in ordered.into_iter().rev().take(size) {
+            let Some(id)=item["id"].as_str().filter(|s|!s.is_empty()) else {continue;};
+            if !seen.insert(id.to_string()) {continue;}
+            new_ids+=1; fetched+=1;
+            if let Some(msg)=parse_history_item(item,&target,bot_id) {items.push(msg);}
+        }
+        if fetched>=limit || page.len()<size || next.is_empty() || next==cursor || new_ids==0 {break;}
+        cursor=next;
+    }
+    items.sort_by(|a,b|(a.created_at,&a.message.msg_uid).cmp(&(b.created_at,&b.message.msg_uid)));
+    Ok(items)
 }
 
 #[derive(Clone)]
@@ -1660,6 +1720,12 @@ fn parse_session_chat(session_key: &str) -> Option<(ChatType, String)> {
 
 #[async_trait]
 impl ChannelAdapter for KookChannel {
+    async fn fetch_history(&self, target: &str, limit: usize) -> Result<Vec<crate::HistoryMessage>> {
+        anyhow::ensure!((1..=500).contains(&limit),"历史条数须为 1～500");
+        let creds=self.get_creds()?;
+        let identity=verify_kook_bot_token(&creds.token,Some(&creds.api_base)).await?;
+        fetch_channel_history(&creds.http,&creds.api_base,&creds.token,&identity.id,target,limit).await
+    }
     fn kind(&self) -> ChannelKind {
         ChannelKind::Kook
     }
@@ -2434,3 +2500,59 @@ mod tests {
         }
     }
 }
+    #[test]
+    fn history_reuses_parser_and_only_direct_bot_reply_triggers() {
+        let item=json!({"id":"hist-1","type":9,"content":"收到","create_at":1000,
+            "author":{"id":"member","username":"成员"},"quote":{"author":{"id":"robot"},"type":1,"content":"问题"}});
+        let parsed=parse_history_item(&item,"123","robot").unwrap();
+        assert!(parsed.message.is_mentioned);assert_eq!(parsed.message.msg_uid,"kook:hist-1");
+        assert!(parsed.message.content.contains("引用消息"));assert_eq!(parsed.created_at,1000);
+        let mut bot_item=item.clone();bot_item["author"]=json!({"id":"robot","bot":true,"username":"助手"});
+        assert!(parse_history_item(&bot_item,"123","robot").unwrap().outgoing);
+        let event:KookEventData=serde_json::from_value(json!({"channel_type":"GROUP","target_id":"123","author_id":"member","type":9,"content":"(met)all(met) 紧急问题","extra":{"mention_all":true}})).unwrap();
+        assert!(!parse_kook_event(&event,"robot").unwrap().is_mentioned);
+        let mut invalid=item;invalid["id"]=json!("");assert!(parse_history_item(&invalid,"123","robot").is_none());
+    }
+
+    #[tokio::test]
+    async fn history_paginates_by_oldest_cursor() {
+        use axum::{Router,routing::get,extract::Query,Json};
+        let requests=Arc::new(Mutex::new(Vec::<HashMap<String,String>>::new()));
+        let observed=requests.clone();
+        let app=Router::new().route("/message/list",get(move |Query(q):Query<HashMap<String,String>>| {
+            let seen=observed.clone(); async move {
+                seen.lock().unwrap().push(q.clone());
+                let range=if q.contains_key("msg_id") {0..5} else {5..55};
+                let mut items:Vec<Value>=range.map(|n|json!({"id":format!("h{n}"),"create_at":1000+n,"type":1,"content":format!("消息{n}"),"author":{"id":"user"}})).collect();
+                items.reverse();Json(json!({"code":0,"data":{"items":items}}))
+            }
+        }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base=format!("http://{}",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap();});
+        let rows=fetch_channel_history(&reqwest::Client::new(),&base,"test-token","bot","123",55).await.unwrap();
+        assert_eq!(rows.len(),55);assert_eq!(rows[0].message.msg_uid,"kook:h0");
+        let requests=requests.lock().unwrap();assert_eq!(requests.len(),2);
+        assert_eq!(requests[1]["msg_id"],"h5");assert_eq!(requests[1]["flag"],"before");assert_eq!(requests[1]["page_size"],"5");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn history_repeated_page_stops_and_is_deduplicated() {
+        use axum::{Router,routing::get,Json};
+        let count=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen=count.clone();
+        let app=Router::new().route("/message/list",get(move || {
+            let seen=seen.clone();async move {
+                seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                let items:Vec<_>=(0..50).map(|n|json!({"id":format!("r{n}"),"create_at":1000+n,"type":1,"content":"历史消息","author":{"id":"u"}})).collect();
+                Json(json!({"code":0,"data":{"items":items}}))
+            }
+        }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base=format!("http://{}",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap();});
+        let rows=fetch_channel_history(&reqwest::Client::new(),&base,"test-token","bot","123",100).await.unwrap();
+        assert_eq!(rows.len(),50);assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),2);
+        server.abort();
+    }

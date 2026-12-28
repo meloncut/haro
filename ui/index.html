@@ -905,6 +905,7 @@
                     <span class="btn-icon" data-icon="close"></span>
                   </button>
                 </div>
+                <span id="kook-history-controls" class="hidden"><select id="kook-history-limit" aria-label="历史条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option><option value="500">最近 500 条</option></select><button id="btn-kook-pull-history" type="button" class="btn btn-subtle btn-xs" title="从 KOOK 补齐频道旧消息，不唤醒 AI">拉取历史</button></span>
                 <button id="btn-chat-session-settings" type="button" class="chat-icon-btn hidden" title="窗口备注与回复设置" aria-label="窗口备注与回复设置" aria-haspopup="dialog" aria-expanded="false">
                   <span class="btn-icon" data-icon="settings"></span>
                 </button>
@@ -967,6 +968,17 @@
                     <option value="mention_only">仅 @ 回复</option>
                     <option value="silent">静默观察</option>
                   </select>
+                </div>
+                <div id="group-chat-settings" class="hidden">
+                  <label class="chat-settings-row"><span>暂停回复（保留记录）</span><input id="group-chat-muted" type="checkbox" /></label>
+                  <label class="chat-settings-row"><span>群定位</span><input id="group-chat-role" maxlength="120" placeholder="如研发协作群、客服答疑群" /></label>
+                  <label class="chat-settings-row"><span>防抖等待（秒）</span><input id="group-chat-debounce" type="number" min="1" max="60" value="10" /></label>
+                  <label class="chat-settings-row"><span>插话冷却（秒）</span><input id="group-chat-cooldown" type="number" min="10" max="3600" value="60" /></label>
+                  <label class="chat-settings-row"><span>每小时主动插话上限</span><input id="group-chat-hourly" type="number" min="0" max="60" value="8" /></label>
+                  <label class="chat-settings-row"><span>上下文条数（最多 4000 字）</span><input id="group-chat-context" type="number" min="1" max="20" value="20" /></label>
+                  <details><summary>门卫模型</summary><input id="group-chat-model" placeholder="留空使用默认轻量模型" maxlength="128" /><p id="group-chat-gate-note" class="chat-settings-meta"></p></details>
+                  <p class="chat-settings-meta">仅 @ 回复也响应直接回复机器人；主动插话限制不影响 @ 回复。</p>
+                  <button id="btn-save-group-chat" class="btn btn-primary btn-xs" type="button">保存群聊参数</button>
                 </div>
                 <div class="chat-settings-row">
                   <span class="chat-settings-label">权限组</span>
@@ -1699,6 +1711,7 @@
   </aside>
   <script src="markdown.js"></script>
   <script src="ui-helpers.js"></script>
+  <script src="group-chat.js"></script>
   <script src="epics.js"></script>
   <script src="app.js"></script>
 </body>

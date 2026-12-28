@@ -157,6 +157,8 @@ fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
+mod group_chat;
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -172,6 +174,7 @@ impl Store {
             db_path: path.to_path_buf(),
         };
         store.init_schema()?;
+        store.init_group_chat_schema()?;
         crate::catalog::migrate(&store.conn.lock().unwrap())?;
         store.catalog_backfill()?;
         let _ = store.checkpoint_wal_truncate();

@@ -1130,7 +1130,7 @@ mod tests {
         )
         .await;
         assert_eq!(opened["status_code"], 0);
-        assert_eq!(opened["data"]["launch_method"], "codex_deep_link");
+        assert_eq!(opened["data"]["launch_method"], if Path::new("/Applications/ChatGPT.app").exists() {"codex_deep_link"} else {"guide_only"});
 
         let _ = std::fs::remove_dir_all(&st.data_dir);
     }

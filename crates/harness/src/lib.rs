@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod gatekeeper;
 
 pub use claude::claude_binary_path;
 pub use codex::codex_binary_path;
@@ -110,6 +111,10 @@ pub trait Harness: Send + Sync {
         self.probe().await
     }
     async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> Result<TurnResult>;
+    /// Stateless, tool-free gate. Unsupported engines fail closed; never fall back to run_turn.
+    async fn run_gatekeeper(&self, _model: &str, _prompt: &str) -> Result<String> {
+        Err(anyhow!("该引擎未提供可验证的无会话门卫接口"))
+    }
     async fn archive_state(&self, _session_id: &str) -> Result<Option<bool>> { Ok(None) }
     async fn set_archived(&self, _session_id: &str, _archived: bool) -> Result<()> { Err(anyhow!("该引擎尚不支持双向归档")) }
     async fn verify_archive_capability(&self) -> Result<String> {
@@ -589,13 +594,21 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_stderr_drain_bounded_handles_large_stderr_without_deadlock() {
+        #[cfg(unix)]
         let mut cmd = tokio::process::Command::new("/bin/sh");
+        #[cfg(unix)]
         cmd.arg("-c")
-            .arg("python3 -c 'import sys; sys.stderr.write(\"E\" * 262144); sys.stderr.flush(); sys.stdout.write(\"OK\\n\"); sys.stdout.flush()'")
-            .stdout(std::process::Stdio::piped())
+            .arg("python3 -c 'import sys; sys.stderr.write(\"E\" * 262144); sys.stderr.flush(); sys.stdout.write(\"OK\\n\"); sys.stdout.flush()'");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c=tokio::process::Command::new("powershell.exe");
+            c.args(["-NoProfile","-Command","[Console]::Error.Write(('E' * 262144)); [Console]::Out.WriteLine('OK')"]);
+            c.creation_flags(0x0800_0000); c
+        };
+        cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().expect("spawn sh");
+        let mut child = cmd.spawn().expect("spawn stderr producer");
         let stderr_task = super::spawn_stderr_drain_bounded(child.stderr.take(), 8 * 1024);
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),

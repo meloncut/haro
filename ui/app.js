@@ -107,6 +107,8 @@
   let seenLiveMessageIds = new Set();
   let chatCalendarPopoverOpen = false;
   let chatSettingsPopoverOpen = false;
+  let groupConfigScope = "";
+  let groupConfigLoaded = null;
   let chatInlineSearchOpen = false;
   let messagesSearchTimer = null;
   let calendarFetchSeq = 0;
@@ -2812,8 +2814,8 @@
               showCheckColumn: true,
               items: [
                 {
-                  label: "自动回复",
-                  sub: "收到消息自动应答",
+                  label: win.chat_type === "group" ? "智能插话" : "自动回复",
+                  sub: win.chat_type === "group" ? "聚合消息，经门卫判断后插话" : "收到消息自动应答",
                   selected: win.reply_mode === "auto",
                   onSelect: function () {
                     upsertChannelWindowConfig(ch, win.session_key, { reply_mode: "auto" });
@@ -2821,7 +2823,7 @@
                 },
                 {
                   label: "仅 @ 回复",
-                  sub: "群聊被 @ 或紧急告警时回复",
+                  sub: "仅响应显式 @ 或直接回复机器人",
                   selected: win.reply_mode === "mention_only",
                   onSelect: function () {
                     upsertChannelWindowConfig(ch, win.session_key, { reply_mode: "mention_only" });
@@ -7039,7 +7041,11 @@
     }
     if (modeSel) {
       const isLocalDesktop = Boolean(window.HaroUiHelpers && window.HaroUiHelpers.isDesktopLocalSession(sess));
-      modeSel.value = isLocalDesktop ? "auto" : (sess.reply_mode || (sess.chat_type === "group" ? "mention_only" : "auto"));
+      modeSel.replaceChildren();
+      window.HaroGroupChat.modes(sess.chat_type === "group").forEach(function (row) {
+        const option = document.createElement("option"); option.value = row[0]; option.textContent = row[1]; modeSel.appendChild(option);
+      });
+      modeSel.value = isLocalDesktop ? "auto" : (sess.chat_type === "group" && sess.reply_mode === "silent" ? "mention_only" : (sess.reply_mode || (sess.chat_type === "group" ? "mention_only" : "auto")));
       modeSel.disabled = Boolean(sess.is_virtual) || isLocalDesktop;
       modeSel.title = isLocalDesktop
         ? "应用内本地直聊窗口固定为主人自动回复"
@@ -7050,6 +7056,47 @@
     if (aliasBtn) {
       aliasBtn.disabled = false;
     }
+    renderGroupChatControls(sess);
+  }
+
+  function groupQuery(sess) {
+    const q = { session_key: sess.session_key };
+    if (messagesFilter.botId && messagesFilter.botId !== "all") q.bot_id = messagesFilter.botId;
+    return q;
+  }
+
+  function renderGroupChatControls(sess) {
+    const group = sess.chat_type === "group";
+    el("group-chat-settings").classList.toggle("hidden", !group);
+    el("group-chat-muted").checked = sess.reply_mode === "silent";
+    el("group-chat-muted").disabled = Boolean(sess.is_virtual);
+    if (!group || sess.is_virtual) { groupConfigScope = ""; groupConfigLoaded = null; return; }
+    const q = groupQuery(sess);
+    const scope = JSON.stringify(q);
+    if (scope === groupConfigScope) return;
+    groupConfigScope = scope;
+    groupConfigLoaded = null;
+    el("btn-save-group-chat").disabled = true;
+    apiGet("/api/sessions/group-config?" + new URLSearchParams(q).toString()).then(function (res) {
+      if (groupConfigScope !== scope) return;
+      if (res.status_code !== 0) throw new Error(res.status_msg);
+      const data = res.data || res;
+      const cfg = window.HaroGroupChat.config(data.config);
+      groupConfigLoaded = { bot_id: data.bot_id, config: cfg };
+      el("group-chat-role").value = cfg.role;
+      el("group-chat-debounce").value = cfg.debounce_sec;
+      el("group-chat-cooldown").value = cfg.cooldown_sec;
+      el("group-chat-hourly").value = cfg.hourly_limit;
+      el("group-chat-context").value = cfg.context_limit;
+      el("group-chat-model").value = cfg.gatekeeper_model || "";
+      el("group-chat-model").placeholder = "默认：" + data.default_gatekeeper_model;
+      el("group-chat-gate-note").textContent = data.gatekeeper_note || "";
+      el("btn-save-group-chat").disabled = false;
+    }).catch(function (error) {
+      if (groupConfigScope !== scope) return;
+      groupConfigScope = "";
+      showToast("群聊参数读取失败：" + error.message);
+    });
   }
 
   function setChatInlineSearchOpen(open, opts) {
@@ -7849,6 +7896,7 @@
     const activeBot = getActiveChatBot(currentState && currentState.settings);
     const botLabel = activeBot ? ((activeBot.name || "").trim() || "数字员工") : "全部机器人";
     const sess = findActiveChatSession();
+    el("kook-history-controls").classList.toggle("hidden", !window.HaroGroupChat.canPullHistory(sess));
 
     const titleEl = el("chat-active-title");
     const subEl = el("chat-active-subtitle");
@@ -7892,7 +7940,7 @@
       const channelLabel = window.HaroUiHelpers.formatChannelShortLabel(sess.channel, sess.session_key);
       const isLocalSess = window.HaroUiHelpers.isDesktopLocalSession(sess);
       const typeLabel = sess.chat_type === "group" ? "群聊" : "私聊";
-      const modeLabel = sess.reply_mode_label || replyModeZh(sess.reply_mode);
+      const modeLabel = sess.chat_type === "group" && sess.reply_mode === "auto" ? "智能插话" : (sess.reply_mode_label || replyModeZh(sess.reply_mode));
       const permLabel = sess.effective_permission_group_name || sess.trust_tier_label || trustTierZh(sess.trust_tier);
       if (titleEl) {
         titleEl.textContent = displayName;
@@ -12052,7 +12100,7 @@
         if (!sess || sess.is_virtual) {
           return;
         }
-        const nextMode = chatSettingReplyMode.value;
+        const nextMode = sess.chat_type === "group" && el("group-chat-muted").checked ? "silent" : chatSettingReplyMode.value;
         const payload = { session_key: sess.session_key, reply_mode: nextMode };
         if (messagesFilter.botId && messagesFilter.botId !== "all") {
           payload.bot_id = messagesFilter.botId;
@@ -12065,15 +12113,57 @@
             updateChatHeaderAndFooter();
             showToast("已更新窗口回复方式");
           } else {
-            chatSettingReplyMode.value = sess.reply_mode || (sess.chat_type === "group" ? "mention_only" : "auto");
+            renderChatSettingsPopover(findActiveChatSession());
             showToast("更新失败：" + res.status_msg);
           }
         }).catch(function () {
-          chatSettingReplyMode.value = sess.reply_mode || (sess.chat_type === "group" ? "mention_only" : "auto");
+          renderChatSettingsPopover(findActiveChatSession());
           showToast("更新回复方式失败，请稍后重试");
         });
       });
     }
+
+    el("group-chat-muted").addEventListener("change", function () {
+      chatSettingReplyMode.dispatchEvent(new Event("change"));
+    });
+    el("btn-save-group-chat").addEventListener("click", function () {
+      const sess = findActiveChatSession();
+      if (!sess || !groupConfigLoaded || sess.chat_type !== "group") return;
+      let cfg;
+      try {
+        cfg = window.HaroGroupChat.config(Object.assign({}, groupConfigLoaded.config, {
+          role: el("group-chat-role").value,
+          debounce_sec: el("group-chat-debounce").value, cooldown_sec: el("group-chat-cooldown").value,
+          hourly_limit: el("group-chat-hourly").value, context_limit: el("group-chat-context").value,
+          gatekeeper_model: el("group-chat-model").value
+        }));
+      } catch (error) { showToast(error.message); return; }
+      const scope = groupConfigScope;
+      const payload = {session_key: sess.session_key, bot_id: groupConfigLoaded.bot_id, config: cfg};
+      el("btn-save-group-chat").disabled = true;
+      apiPost("/api/sessions/group-config", payload).then(function (res) {
+        if (res.status_code !== 0) throw new Error(res.status_msg);
+        if (groupConfigScope === scope && groupConfigLoaded) groupConfigLoaded.config = cfg;
+        showToast("已保存群聊参数");
+      }).catch(function (e) {showToast("保存失败：" + e.message);}).finally(function () {
+        if (groupConfigScope === scope) el("btn-save-group-chat").disabled = false;
+      });
+    });
+    el("btn-kook-pull-history").addEventListener("click", function () {
+      const sess = findActiveChatSession();
+      if (!window.HaroGroupChat.canPullHistory(sess)) return;
+      const btn = el("btn-kook-pull-history");
+      const payload = Object.assign(groupQuery(sess), {limit: Number(el("kook-history-limit").value)});
+      btn.disabled = true; btn.textContent = "正在补拉…";
+      apiPost("/api/channels/kook/history", payload).then(function (res) {
+        if (res.status_code !== 0) throw new Error(res.status_msg);
+        showToast("已补齐 " + res.data.imported + " 条，跳过重复 " + res.data.duplicates + " 条" + (res.data.warning ? "；" + res.data.warning : ""));
+        const current = findActiveChatSession();
+        if (current && current.session_key === sess.session_key) return loadMessagesWindow({direction:"replace",scrollToBottom:false});
+      }).catch(function (error) {showToast("历史补拉失败：" + error.message);}).finally(function () {
+        btn.disabled = false; btn.textContent = "拉取历史";
+      });
+    });
 
     const chatComposerInput = el("chat-composer-input");
     if (chatComposerInput) {

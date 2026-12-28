@@ -20,3 +20,6 @@ haro-core.workspace = true
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
+
+[dev-dependencies]
+axum.workspace = true

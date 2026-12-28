@@ -37,6 +37,13 @@ const MAX_SESSION_BOT_ENTRIES: usize = 2048;
 
 pub type InboundCallback = Arc<dyn Fn(InboundMessage) + Send + Sync>;
 
+#[derive(Debug, Clone)]
+pub struct HistoryMessage {
+    pub message: InboundMessage,
+    pub created_at: i64,
+    pub outgoing: bool,
+}
+
 /// 单个渠道连接实例的实时运行态（供前端「接入渠道」面板展示在线状态、已校验 `@username` 与脱敏失败原因）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChannelRuntimeStatus {
@@ -61,6 +68,9 @@ pub trait ChannelAdapter: Send + Sync {
     }
     async fn start_bot(&self, bot: BotProfile, on_inbound: InboundCallback) -> Result<()>;
     async fn stop(&self);
+    async fn fetch_history(&self, _target: &str, _limit: usize) -> Result<Vec<HistoryMessage>> {
+        anyhow::bail!("该渠道不支持历史补拉")
+    }
     async fn start_stream(&self, _session_key: &str, _initial_text: &str) -> bool {
         false
     }

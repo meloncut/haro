@@ -629,6 +629,10 @@ impl ClaudeCodeHarness {
 
 #[async_trait]
 impl Harness for ClaudeCodeHarness {
+    async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
+        let bin=self.binary().ok_or_else(||anyhow!("未安装 Claude Code"))?;
+        crate::gatekeeper::run_cli(HarnessKind::ClaudeCode,&bin,model,prompt).await
+    }
     fn kind(&self) -> HarnessKind {
         HarnessKind::ClaudeCode
     }

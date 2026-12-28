@@ -1,4 +1,5 @@
 mod catalog;
+mod group_chat;
 use anyhow::Result;
 use axum::extract::{Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -307,6 +308,10 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/messages/calendar", get(get_messages_calendar))
         .route("/api/sessions/messages", get(get_session_messages))
         .route("/api/sessions/update", post(update_session))
+        .route("/api/sessions/group-config", get(group_chat::get_config).post(group_chat::save_config)
+            .route_layer(axum::middleware::from_fn_with_state(state.clone(),catalog::authorize)))
+        .route("/api/channels/kook/history", post(group_chat::pull_history)
+            .route_layer(axum::middleware::from_fn_with_state(state.clone(),catalog::authorize)))
         .route("/api/contacts/update", post(update_contact))
         .route("/api/contacts/sync", post(sync_contacts))
         .route("/api/messages/image", get(get_message_image))
@@ -4002,7 +4007,7 @@ mod tests {
     use super::*;
     use haro_hub::HeuristicOnlyDistiller;
 
-    fn test_app_state() -> (AppState, PathBuf) {
+    pub(super) fn test_app_state() -> (AppState, PathBuf) {
         let tmp = std::env::temp_dir().join(format!(
             "haro-server-test-{}",
             Uuid::new_v4().simple()

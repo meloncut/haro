@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod config;
+pub mod group_chat;
 pub mod db;
 pub mod events;
 pub mod identity;
