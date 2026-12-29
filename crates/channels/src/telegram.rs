@@ -31,6 +31,8 @@ pub struct TelegramBotIdentity {
 
 #[derive(Debug, Clone, Deserialize)]
 struct TgApiResponse<T> {
+    #[serde(default)]
+    parameters: Value,
     ok: bool,
     #[serde(default)]
     result: Option<T>,
@@ -80,6 +82,8 @@ pub struct TgMessageEntity {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TgReplyMessage {
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, Value>,
     #[serde(default)]
     pub from: Option<TgUser>,
 }
@@ -111,6 +115,43 @@ pub struct TgUpdate {
     pub update_id: i64,
     #[serde(default)]
     pub message: Option<TgMessage>,
+}
+
+pub fn telegram_media(v: &Value, quoted: bool) -> Vec<haro_core::IncomingAttachment> {
+    let mut out=Vec::new();
+    let photo=v["photo"].as_array().and_then(|a|a.iter().max_by_key(|p|p["width"].as_u64().unwrap_or(0).saturating_mul(p["height"].as_u64().unwrap_or(0))));
+    for (key, item) in photo.map(|p|("photo",p)).into_iter().chain(["document","voice","audio","video","video_note","animation","sticker"].iter().filter_map(|k|v.get(*k).map(|v|(*k,v)))) {
+        let Some(id)=item["file_id"].as_str() else {continue;};
+        let mime=item["mime_type"].as_str().unwrap_or("");
+        let kind=if key=="photo" || mime.starts_with("image/") || (key=="sticker" && item["is_animated"]!=true && item["is_video"]!=true) {"image"}
+            else if matches!(key,"voice"|"audio"){"audio"} else if matches!(key,"video"|"video_note"|"animation")||item["is_video"]==true {"video"}else{"file"};
+        let ext=match key {"photo"=>"jpg","voice"=>"ogg","audio"=>"mp3","video"|"video_note"|"animation"=>"mp4","sticker"=>if item["is_animated"]==true{"tgs"}else if item["is_video"]==true{"webm"}else{"webp"},_=>"bin"};
+        out.push(haro_core::IncomingAttachment {file_id:id.into(),name:item["file_name"].as_str().map(str::to_string).unwrap_or_else(||format!("{key}.{ext}")),kind:kind.into(),quoted,..Default::default()});
+    }
+    out
+}
+
+/// Small safe HTML subset. Unsupported Markdown stays visible; API parse failures fall
+/// back to the original chunk, never retrying a request that may already have succeeded.
+pub fn telegram_html(text:&str)->String {
+    fn esc(s:&str)->String{s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;")}
+    let mut out=String::new();let mut code=false;
+    for (i,part) in text.split("```").enumerate(){
+        if i>0 {if code {out.push_str("</code></pre>");}else{out.push_str("<pre><code>");}code=!code;}
+        if code {let content=part.split_once('\n').map(|(_,body)|body).unwrap_or(part);out.push_str(&esc(content));continue;}
+        let mut rest=part;
+        while !rest.is_empty(){
+            let mut matched=false;
+            for (mark,tag) in [("**","b"),("~~","s"),("`","code")] {
+                if let Some(tail)=rest.strip_prefix(mark) && let Some(end)=tail.find(mark) {
+                    out.push_str(&format!("<{tag}>{}</{tag}>",esc(&tail[..end])));rest=&tail[end+mark.len()..];matched=true;break;
+                }
+            }
+            if matched{continue;}
+            let c=rest.chars().next().unwrap();out.push_str(&esc(&c.to_string()));rest=&rest[c.len_utf8()..];
+        }
+    }
+    if code{out.push_str("</code></pre>");}out
 }
 
 /// 严禁在任何日志或报错中泄露明文 Bot Token 或代理认证凭据。
@@ -187,81 +228,7 @@ pub fn parse_telegram_chat_id(raw: &str) -> Result<String> {
 
 /// 按 Telegram `sendMessage` 单条最大 UTF-16 长度（4096）安全分段，绝不在多字节字符中间截断。
 pub fn split_telegram_message(text: &str, max_utf16_len: usize) -> Vec<String> {
-    let limit = max_utf16_len.max(16);
-    if text.trim().is_empty() {
-        return Vec::new();
-    }
-    if text.encode_utf16().count() <= limit {
-        return vec![text.to_string()];
-    }
-
-    let mut chunks = Vec::new();
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        let total_u16: usize = remaining.chars().map(char::len_utf16).sum();
-        if total_u16 <= limit {
-            let trimmed = remaining.trim_matches('\r');
-            if !trimmed.is_empty() {
-                chunks.push(trimmed.to_string());
-            }
-            break;
-        }
-
-        let mut u16_acc = 0usize;
-        let mut hard_split_byte = 0usize;
-        let mut last_para_byte = None;
-        let mut last_newline_byte = None;
-        let mut last_space_byte = None;
-        let mut prev_was_nl = false;
-
-        for (byte_idx, ch) in remaining.char_indices() {
-            let w = ch.len_utf16();
-            if u16_acc + w > limit {
-                break;
-            }
-            u16_acc += w;
-            let next_byte = byte_idx + ch.len_utf8();
-            hard_split_byte = next_byte;
-            if ch == '\n' {
-                if prev_was_nl {
-                    last_para_byte = Some(next_byte);
-                }
-                last_newline_byte = Some(next_byte);
-                prev_was_nl = true;
-            } else if ch != '\r' {
-                prev_was_nl = false;
-                if ch.is_whitespace() {
-                    last_space_byte = Some(next_byte);
-                }
-            }
-        }
-
-        // 优先在段落换行 > 单行换行 > 空格处切分（要求切分点至少过半，避免碎块）
-        let min_preferred = hard_split_byte / 2;
-        let split_at = last_para_byte
-            .filter(|&b| b >= min_preferred)
-            .or_else(|| last_newline_byte.filter(|&b| b >= min_preferred))
-            .or_else(|| last_space_byte.filter(|&b| b >= min_preferred))
-            .unwrap_or(hard_split_byte);
-
-        let split_at = if split_at == 0 {
-            remaining
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(remaining.len())
-        } else {
-            split_at
-        };
-
-        let (head, tail) = remaining.split_at(split_at);
-        let head_clean = head.trim_end_matches([' ', '\t', '\r', '\n']);
-        if !head_clean.trim().is_empty() {
-            chunks.push(head_clean.to_string());
-        }
-        remaining = tail.trim_start_matches(['\r', '\n']);
-    }
-    chunks
+    crate::overseas::split_message(text, max_utf16_len)
 }
 
 fn extract_utf16_slice(text: &str, offset_utf16: usize, length_utf16: usize) -> Option<String> {
@@ -428,13 +395,20 @@ pub fn parse_telegram_update(
     let (raw_text, entities) = if let Some(ref t) = msg.text {
         (t.as_str(), msg.entities.as_slice())
     } else {
-        let c = msg.caption.as_ref()?;
-        (c.as_str(), msg.caption_entities.as_slice())
+        (msg.caption.as_deref().unwrap_or(""), msg.caption_entities.as_slice())
     };
-    let content = raw_text.trim();
-    if content.is_empty() {
-        return None;
+    let mut content = raw_text.trim().to_string();
+    let mut attachments = telegram_media(&json!(msg.extra), false);
+    let quote = msg.reply_to_message.as_ref().map(|q| {
+        attachments.extend(telegram_media(&json!(q.extra), true));
+        haro_core::MessageQuote {sender:q.from.as_ref().map(format_telegram_user_name).unwrap_or_default(), text:q.extra.get("text").or_else(||q.extra.get("caption")).and_then(Value::as_str).unwrap_or("【引用附件 / Quoted attachment】").chars().take(4000).collect()}
+    });
+    if let Some(origin) = msg.extra.get("forward_origin") {
+        let name = origin["sender_user_name"].as_str().or_else(|| origin.pointer("/sender_user/first_name").and_then(Value::as_str)).or_else(|| origin.pointer("/chat/title").and_then(Value::as_str)).unwrap_or("未知来源 / Unknown source");
+        content = format!("【转发自 / Forwarded from: {name}】\n{content}");
     }
+    if content.is_empty() && !attachments.is_empty() { content = "【附件 / Attachment】".into(); }
+    if content.is_empty() { return None; }
 
     let chat_id = format!("tg_{}", msg.chat.id);
     let (sender_id, sender_name) = match msg.from.as_ref() {
@@ -502,6 +476,8 @@ pub fn parse_telegram_update(
         });
     Some(InboundMessage {
         images: vec![],
+        attachments,
+        quote,
         direct_sent_ms: direct.then_some(msg.date.saturating_mul(1000)),
         msg_uid,
         channel: "telegram".into(),
@@ -585,6 +561,7 @@ pub async fn verify_telegram_bot_token(
 }
 
 /// Telegram 官方 Bot API 长轮询适配器（免公网服务器，支持 HTTP/HTTPS/SOCKS5 代理、长文分段与发图）。
+#[derive(Clone)]
 pub struct TelegramChannel {
     api_base: String,
     online: Arc<AtomicBool>,
@@ -771,7 +748,7 @@ impl TelegramChannel {
                                             online.store(false, Ordering::Relaxed);
                                             *last_error.lock().unwrap() = Some(friendly.clone());
                                             warn!(channel_id = %channel_id, error = %friendly, "Telegram getMe 失败");
-                                            let wait = if code == 401 { 60 } else { backoff_secs };
+                                            let wait = if code == 429 { parsed.parameters["retry_after"].as_u64().unwrap_or(1).max(1) } else if code == 401 { 60 } else { backoff_secs };
                                             backoff_secs = (backoff_secs * 2).min(30);
                                             tokio::select! {
                                                 _ = rx.changed() => { if *rx.borrow() { break; } }
@@ -894,7 +871,7 @@ impl TelegramChannel {
                                         online.store(false, Ordering::Relaxed);
                                         *last_error.lock().unwrap() = Some(friendly.clone());
                                         warn!(channel_id = %channel_id, error = %friendly, "Telegram getUpdates 返回错误");
-                                        let wait = if code == 401 { 60 } else { backoff_secs };
+                                        let wait = if code == 429 { parsed.parameters["retry_after"].as_u64().unwrap_or(1).max(1) } else if code == 401 { 60 } else { backoff_secs };
                                         backoff_secs = (backoff_secs * 2).min(30);
                                         tokio::select! {
                                             _ = rx.changed() => { if *rx.borrow() { break; } }
@@ -957,52 +934,30 @@ impl TelegramChannel {
             return Ok(());
         }
         let tg_chat_id = parse_telegram_chat_id(chat_id)?;
-        let chunks = split_telegram_message(text, MAX_TELEGRAM_MESSAGE_UTF16);
-        if chunks.is_empty() {
-            return Ok(());
-        }
+        let chunks = crate::overseas::checked_chunks(&crate::overseas::tables_to_lists(text), MAX_TELEGRAM_MESSAGE_UTF16)?;
         let token = self.token.lock().unwrap().clone();
-        if token.is_empty() {
-            bail!("Telegram 渠道未配置 Bot Token");
-        }
-        let client = self
-            .send_client
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| anyhow!("Telegram 渠道尚未启动"))?;
-
+        let client = self.send_client.lock().unwrap().clone().ok_or_else(|| anyhow!("Telegram 渠道尚未启动"))?;
         let url = format!("{}/bot{token}/sendMessage", self.api_base);
+        let shutdown = self.shutdown_tx.lock().unwrap().as_ref().map(|s|s.subscribe());
+        let send = async {
         for chunk in chunks {
-            let payload = json!({
-                "chat_id": tg_chat_id,
-                "text": chunk,
-            });
-            let resp = client
-                .post(&url)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| anyhow!("{}", sanitize_reqwest_error(e, &token)))?;
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| anyhow!("{}", sanitize_reqwest_error(e, &token)))?;
-            let parsed: TgApiResponse<Value> = serde_json::from_str(&body).map_err(|_| {
-                anyhow!("Telegram sendMessage 响应格式异常（HTTP {}）", status.as_u16())
-            })?;
-            if !status.is_success() || !parsed.ok {
-                let code = parsed.error_code.unwrap_or(status.as_u16() as i64);
-                let desc = parsed
-                    .description
-                    .as_deref()
-                    .map(|d| redact_telegram_secret(d, &token))
-                    .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-                bail!("Telegram 发送消息失败（{code}）：{desc}");
+            let mut body = json!({"chat_id":tg_chat_id,"text":telegram_html(&chunk),"parse_mode":"HTML"});
+            let result = crate::overseas::request_json("Telegram", || client.post(&url).json(&body)).await;
+            if let Err(e) = result {
+                if !e.to_string().contains("(400)") { return Err(e); }
+                body.as_object_mut().unwrap().remove("parse_mode");
+                body["text"] = json!(chunk);
+                crate::overseas::request_json("Telegram", || client.post(&url).json(&body)).await?;
             }
         }
         Ok(())
+        };
+        let result = if let Some(mut rx)=shutdown {
+            if *rx.borrow() { bail!("Telegram 渠道已停用"); }
+            tokio::select! { result=send=>result, _=rx.changed()=>Err(anyhow!("Telegram 渠道已停用，已取消发送")) }
+        } else {send.await};
+        *self.last_error.lock().unwrap()=result.as_ref().err().map(|e|e.to_string());
+        result
     }
 
     async fn send_photo_checked(
@@ -1023,40 +978,17 @@ impl TelegramChannel {
             .clone()
             .ok_or_else(|| anyhow!("Telegram 渠道尚未启动"))?;
 
-        let safe_name = if filename.trim().is_empty() {
-            "image.png".to_string()
-        } else {
-            filename.trim().to_string()
-        };
-        let photo_part = Part::bytes(bytes.to_vec()).file_name(safe_name);
-        let form = Form::new()
-            .text("chat_id", tg_chat_id)
-            .part("photo", photo_part);
-
+        let safe_name = crate::incoming::safe_filename(filename);
         let url = format!("{}/bot{token}/sendPhoto", self.api_base);
-        let resp = client
-            .post(&url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| anyhow!("{}", sanitize_reqwest_error(e, &token)))?;
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| anyhow!("{}", sanitize_reqwest_error(e, &token)))?;
-        let parsed: TgApiResponse<Value> = serde_json::from_str(&body).map_err(|_| {
-            anyhow!("Telegram sendPhoto 响应格式异常（HTTP {}）", status.as_u16())
-        })?;
-        if !status.is_success() || !parsed.ok {
-            let code = parsed.error_code.unwrap_or(status.as_u16() as i64);
-            let desc = parsed
-                .description
-                .as_deref()
-                .map(|d| redact_telegram_secret(d, &token))
-                .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-            bail!("Telegram 发送图片失败（{code}）：{desc}");
-        }
+        let shutdown = self.shutdown_tx.lock().unwrap().as_ref().map(|s|s.subscribe());
+        let send = crate::overseas::request_json("Telegram", || client.post(&url).multipart(Form::new().text("chat_id", tg_chat_id.clone()).part("photo", Part::bytes(bytes.to_vec()).file_name(safe_name.clone()))));
+        let result = if let Some(mut rx) = shutdown {
+            if *rx.borrow() { bail!("Telegram 渠道已停用"); }
+            tokio::select! { result=send=>result, _=rx.changed()=>Err(anyhow!("Telegram 渠道已停用，已取消发送")) }
+        } else { send.await };
+        *self.last_error.lock().unwrap()=result.as_ref().err().map(|e|e.to_string());
+        let value = result?;
+        let parsed: TgApiResponse<Value> = serde_json::from_value(value)?;
 
         let file_id = parsed
             .result
@@ -1137,6 +1069,8 @@ impl ChannelAdapter for TelegramChannel {
             }
         }
         self.online.store(false, Ordering::Relaxed);
+        self.token.lock().unwrap().clear();
+        self.send_client.lock().unwrap().take();
     }
 
     async fn send_reply(
@@ -1156,37 +1090,14 @@ impl ChannelAdapter for TelegramChannel {
     }
 
     fn send_proactive(&self, chat_id: &str, text: &str) -> bool {
-        if chat_id.starts_with("sim_") {
-            return false;
-        }
-        let token = self.token.lock().unwrap().clone();
-        let client_opt = self.send_client.lock().unwrap().clone();
-        let Ok(tg_chat_id) = parse_telegram_chat_id(chat_id) else {
-            return false;
-        };
-        let chunks = split_telegram_message(text, MAX_TELEGRAM_MESSAGE_UTF16);
-        let Some(client) = client_opt else {
-            return false;
-        };
-        if token.is_empty() || chunks.is_empty() {
-            return false;
-        }
-        let api_base = self.api_base.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let url = format!("{api_base}/bot{token}/sendMessage");
-                for chunk in chunks {
-                    let payload = json!({ "chat_id": tg_chat_id, "text": chunk });
-                    if let Err(e) = client.post(&url).json(&payload).send().await {
-                        warn!(error = %sanitize_reqwest_error(e, &token), "Telegram 主动推送失败");
-                        break;
-                    }
-                }
-            });
-            true
-        } else {
-            false
-        }
+        if chat_id.starts_with("sim_") || self.token.lock().unwrap().is_empty() { return false; }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return false; };
+        let channel = self.clone(); let chat = chat_id.to_string(); let text = text.to_string();
+        runtime.spawn(async move { if let Err(e) = channel.send_text_checked(&chat,&text).await {
+            *channel.last_error.lock().unwrap()=Some(e.to_string());
+            warn!(error=%e,"Telegram 主动推送失败");
+        }});
+        true
     }
 
     async fn send_proactive_async(&self, chat_id: &str, text: &str) -> bool {
@@ -1220,6 +1131,33 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn parses_captionless_media_highest_photo_forward_and_quoted_reply() {
+        for (kind,expected) in [("photo","image"),("document","file"),("voice","audio"),("audio","audio"),("video","video"),("video_note","video"),("animation","video"),("sticker","image")] {
+            let mut m=json!({"message_id":10,"chat":{"id":-100,"type":"supergroup"},"from":{"id":1,"first_name":"Ada"},"reply_to_message":{"from":{"id":9,"is_bot":true,"first_name":"Bot"},"text":"Earlier","document":{"file_id":"quoted","file_name":"old.txt"}},"forward_origin":{"type":"hidden_user","sender_user_name":"Grace"}});
+            m[kind]=if kind=="photo"{json!([{"file_id":"small","width":40,"height":40},{"file_id":"large","width":800,"height":600},{"file_id":"tiny","width":10,"height":10}])}else{json!({"file_id":"media"})};
+            let update:TgUpdate=serde_json::from_value(json!({"update_id":1,"message":m})).unwrap();
+            let parsed=parse_telegram_update(&update,Some(9),Some("bot"),"tg").unwrap();
+            assert_eq!(parsed.attachments[0].kind,expected);assert_eq!(parsed.attachments.len(),2);assert!(parsed.attachments[1].quoted);assert!(parsed.is_mentioned);assert_eq!(parsed.quote.unwrap().text,"Earlier");assert!(parsed.content.contains("Grace"));assert!(parsed.direct_sent_ms.is_none());
+            if kind=="photo"{assert_eq!(parsed.attachments[0].file_id,"large");}
+        }
+        assert_eq!(telegram_media(&json!({"sticker":{"file_id":"a","is_animated":true}}),false)[0].kind,"file");
+        assert_eq!(telegram_media(&json!({"sticker":{"file_id":"a","is_video":true}}),false)[0].kind,"video");
+    }
+
+    #[tokio::test]
+    async fn formatted_send_falls_back_once_and_rate_limit_is_retried() {
+        let seen=Arc::new(Mutex::new(Vec::<Value>::new()));let copy=seen.clone();
+        let (base,server)=spawn_mock_tg_server(move |_path,body| {
+            let v:Value=serde_json::from_str(&body).unwrap();let mut calls=copy.lock().unwrap();calls.push(v.clone());
+            match calls.len(){1=>(429,json!({"ok":false,"error_code":429,"parameters":{"retry_after":0.05}}).to_string()),2=>(400,json!({"ok":false,"error_code":400,"description":"can't parse entities"}).to_string()),_=>(200,json!({"ok":true,"result":{"message_id":1}}).to_string())}
+        }).await;
+        let ch=TelegramChannel::new_with_api_base(base);*ch.token.lock().unwrap()="fake-token".into();*ch.send_client.lock().unwrap()=Some(reqwest::Client::builder().no_proxy().build().unwrap());
+        ch.send_text_checked("tg_1","**hello** <unsafe>").await.unwrap();
+        let calls=seen.lock().unwrap();assert_eq!(calls.len(),3);assert_eq!(calls[0]["parse_mode"],"HTML");assert_eq!(calls[0],calls[1]);assert!(calls[0]["text"].as_str().unwrap().contains("&lt;unsafe&gt;"));assert!(calls[2].get("parse_mode").is_none());assert_eq!(calls[2]["text"],"**hello** <unsafe>");drop(calls);
+        ch.stop().await;assert!(ch.send_text_checked("tg_1","after stop").await.is_err());server.abort();
+    }
 
     #[test]
     fn split_telegram_message_respects_4096_utf16_limit_and_multibyte_chars() {

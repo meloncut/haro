@@ -112,6 +112,10 @@ pub enum ChannelKind {
     Telegram,
     #[serde(rename = "kook", alias = "kaiheila")]
     Kook,
+    #[serde(rename = "discord")]
+    Discord,
+    #[serde(rename = "slack")]
+    Slack,
     #[serde(rename = "feishu")]
     Feishu,
     #[serde(rename = "dingtalk", alias = "ding_talk")]
@@ -119,10 +123,12 @@ pub enum ChannelKind {
 }
 
 impl ChannelKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::WeCom,
         Self::Telegram,
         Self::Kook,
+        Self::Discord,
+        Self::Slack,
         Self::Feishu,
         Self::DingTalk,
     ];
@@ -132,6 +138,8 @@ impl ChannelKind {
             Self::WeCom => "wecom",
             Self::Telegram => "telegram",
             Self::Kook => "kook",
+            Self::Discord => "discord",
+            Self::Slack => "slack",
             Self::Feishu => "feishu",
             Self::DingTalk => "dingtalk",
         }
@@ -142,6 +150,8 @@ impl ChannelKind {
             Self::WeCom => "企业微信智能机器人",
             Self::Telegram => "Telegram 机器人",
             Self::Kook => "KOOK 机器人",
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
             Self::Feishu => "飞书机器人",
             Self::DingTalk => "钉钉机器人",
         }
@@ -465,10 +475,33 @@ impl std::fmt::Debug for IncomingImage {
     }
 }
 
+/// Transient attachment locators; never serialize signed URLs, Telegram file IDs or credentials.
+#[derive(Clone, Default)]
+pub struct IncomingAttachment {
+    pub url: String,
+    pub file_id: String,
+    pub name: String,
+    pub kind: String,
+    pub quoted: bool,
+}
+impl std::fmt::Debug for IncomingAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IncomingAttachment(redacted)")
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageQuote {
+    pub sender: String,
+    pub text: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboundMessage {
     #[serde(skip)]
     pub images: Vec<IncomingImage>,
+    #[serde(skip)]
+    pub attachments: Vec<IncomingAttachment>,
+    #[serde(default)]
+    pub quote: Option<MessageQuote>,
     /// Only set by live adapters for original direct text. Zero means no source timestamp.
     #[serde(skip)]
     pub direct_sent_ms: Option<i64>,

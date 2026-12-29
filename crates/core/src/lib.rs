@@ -8,6 +8,8 @@ pub mod mcp_schema;
 pub mod memory;
 pub mod model;
 pub mod vault;
+#[cfg(test)]
+mod overseas_tests;
 
 pub use config::{
     default_bot_permission_groups, desktop_dm_bot_id, desktop_dm_chat_id, desktop_dm_session_key,

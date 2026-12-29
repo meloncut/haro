@@ -905,7 +905,7 @@
                     <span class="btn-icon" data-icon="close"></span>
                   </button>
                 </div>
-                <span id="kook-history-controls" class="hidden"><select id="kook-history-limit" aria-label="历史条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option><option value="500">最近 500 条</option></select><button id="btn-kook-pull-history" type="button" class="btn btn-subtle btn-xs" title="从 KOOK 补齐频道旧消息，不唤醒 AI">拉取历史</button></span>
+                <span id="kook-history-controls" class="hidden"><select id="kook-history-limit" aria-label="历史条数"><option value="50">最近 50 条</option><option value="100">最近 100 条</option><option value="200">最近 200 条</option><option value="500">最近 500 条</option></select><button id="btn-kook-pull-history" type="button" class="btn btn-subtle btn-xs" title="从当前渠道补齐历史消息，不唤醒 AI / Fetch history without waking AI">拉取历史</button></span>
                 <button id="btn-chat-session-settings" type="button" class="chat-icon-btn hidden" title="窗口备注与回复设置" aria-label="窗口备注与回复设置" aria-haspopup="dialog" aria-expanded="false">
                   <span class="btn-icon" data-icon="settings"></span>
                 </button>
@@ -1534,6 +1534,7 @@
         </div>
       </div>
 
+      <div id="ch-modal-setup-guide" class="channel-setup-guide" role="note"></div>
       <div id="ch-modal-proxy-field" class="rule-modal-field hidden">
         <label class="rule-modal-label" for="ch-modal-proxy">代理地址（选填 · HTTP / HTTPS / SOCKS5）</label>
         <input id="ch-modal-proxy" type="text" autocomplete="off" spellcheck="false" class="rule-modal-input cfg-mono-input" placeholder="留空自动沿用系统/环境代理，如 http://127.0.0.1:7890" />

@@ -1752,6 +1752,8 @@
     if (ch === "kook" || ch === "kaiheila" || sk.indexOf("dm:kook_") === 0 || sk.indexOf("group:kook_") === 0) {
       return "KOOK";
     }
+    if (ch === "discord" || /^(dm|group):discord_/.test(sk)) return "Discord";
+    if (ch === "slack" || /^(dm|group):slack_/.test(sk)) return "Slack";
     if (ch === "feishu") {
       return "飞书";
     }
@@ -1791,6 +1793,8 @@
     } else if (kindLower === "kook" && !/^kook_/i.test(bare) && /^\d+$/.test(bare)) {
       bare = "kook_" + bare;
     }
+    if (kindLower === "discord" && /^\d+$/.test(bare)) bare = "discord_" + bare;
+    if (kindLower === "slack" && /^[CDG][A-Z0-9]+(?:~[0-9]+\.[0-9]+)?$/.test(bare)) bare = "slack_" + bare;
     return prefix + ":" + bare;
   }
 

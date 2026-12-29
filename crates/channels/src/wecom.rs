@@ -948,6 +948,7 @@ fn handle_frame(
         })
         .unwrap_or(0);
     on_inbound(InboundMessage {
+        attachments: vec![], quote: None,
         images,
         direct_sent_ms: direct.then_some(sent),
         msg_uid: format!("aibot-{msg_id}"),

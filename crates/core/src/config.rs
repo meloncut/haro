@@ -187,6 +187,8 @@ fn channel_short_zh(kind: ChannelKind) -> &'static str {
         ChannelKind::WeCom => "企业微信",
         ChannelKind::Telegram => "Telegram",
         ChannelKind::Kook => "KOOK",
+        ChannelKind::Discord => "Discord",
+        ChannelKind::Slack => "Slack",
         ChannelKind::Feishu => "飞书",
         ChannelKind::DingTalk => "钉钉",
     }
@@ -236,6 +238,10 @@ pub fn infer_channel_kind_from_session_key(session_key: &str) -> Option<ChannelK
         .unwrap_or(sk);
     if chat_id.starts_with("tg_") {
         Some(ChannelKind::Telegram)
+    } else if chat_id.starts_with("discord_") {
+        Some(ChannelKind::Discord)
+    } else if chat_id.starts_with("slack_") {
+        Some(ChannelKind::Slack)
     } else if chat_id.starts_with("kook_") {
         Some(ChannelKind::Kook)
     } else {
@@ -1215,7 +1221,18 @@ impl BotProfile {
 
         // 防提权二次硬校验：非一对一私聊绝不允许生效超级管理员权限
         let sender_matches_dm = match sender_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sid) => sk == format!("dm:{sid}"),
+            Some(sid) => sk == format!("dm:{sid}") || {
+                // Discord/Slack use a conversation ID for an authenticated one-to-one
+                // DM, not the peer's user ID. Only an explicitly granted DM window may
+                // use this mapping; never infer owner access from a channel default.
+                explicit_gid.is_some() && chat_type == ChatType::Dm
+                    && matched_channel_and_win.is_some_and(|(ch, _)| {
+                        matches!(ch.channel, ChannelKind::Discord | ChannelKind::Slack)
+                            && infer_channel_kind_from_session_key(sk) == Some(ch.channel)
+                            && infer_channel_kind_from_session_key(sid) == Some(ch.channel)
+                            && sk.starts_with("dm:")
+                    })
+            },
             None => true,
         };
         if group.is_super_admin && (chat_type != ChatType::Dm || !sender_matches_dm) {
@@ -2387,8 +2404,10 @@ impl AppSettings {
         copy.channels.dingtalk.client_secret.clear();
         for bot in &mut copy.bots {
             bot.secret.clear();
+            if bot.channel == ChannelKind::Slack { bot.app_id.clear(); }
             for ch in &mut bot.channels {
                 ch.secret.clear();
+                if ch.channel == ChannelKind::Slack { ch.app_id.clear(); }
                 ch.proxy_url = redact_proxy_credentials(&ch.proxy_url);
             }
         }

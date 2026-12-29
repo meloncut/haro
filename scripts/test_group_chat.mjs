@@ -13,3 +13,7 @@ assert.throws(()=>h.config({role:'😀'.repeat(121)}));
 assert.equal(h.canPullHistory({chat_type:'group',session_key:'group:kook_123'}),true);
 for(const s of [{chat_type:'dm',session_key:'dm:kook_123'}, {chat_type:'group',session_key:'group:123'}, {chat_type:'group',session_key:'group:kook_123',is_virtual:true}]) assert.equal(h.canPullHistory(s),false);
 console.log('Group chat UI tests passed');
+
+for (const key of ['group:discord_123', 'group:slack_C123', 'group:slack_G123~1234.001']) assert.equal(h.canPullHistory({chat_type:'group',session_key:key}),true);
+for (const key of ['group:tg_-100', 'group:slack_C123~bad', 'group:discord_bad']) assert.equal(h.canPullHistory({chat_type:'group',session_key:key}),false);
+console.log('Overseas history capability tests passed');

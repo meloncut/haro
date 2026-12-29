@@ -909,7 +909,31 @@
         const codeBlock = doc.createElement("code");
         appendLeafText(codeBlock, codeLines.join("\n"), ctx);
         pre.appendChild(codeBlock);
-        container.appendChild(pre);
+        const codeWrap = doc.createElement("div");
+        codeWrap.className = "haro-code-wrap";
+        const copy = doc.createElement("button");
+        copy.type = "button";
+        copy.className = "haro-code-copy";
+        copy.textContent = "Copy / 复制";
+        copy.setAttribute("aria-label", "Copy code / 复制代码");
+        copy.onclick = async function () {
+          const text = codeLines.join("\n");
+          try {
+            if (typeof navigator !== "undefined" && navigator.clipboard) {
+              await navigator.clipboard.writeText(text);
+            } else {
+              const area = doc.createElement("textarea");
+              area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+              doc.body.appendChild(area); area.select();
+              const success = doc.execCommand("copy"); area.remove();
+              if (!success) throw new Error("Copy failed");
+            }
+            copy.textContent = "Copied / 已复制";
+          } catch (_) { copy.textContent = "Select code to copy / 请选中复制"; }
+        };
+        codeWrap.appendChild(copy);
+        codeWrap.appendChild(pre);
+        container.appendChild(codeWrap);
         continue;
       }
 

@@ -1175,6 +1175,7 @@ fn parse_kook_event_inner(data: &KookEventData, bot_id: &str, history: bool) -> 
         .then_some(data.msg_timestamp);
 
     Some(InboundMessage {
+        attachments:vec![], quote:None,
         msg_uid: msg_id,
         channel: "kook".into(),
         bot_id: None,

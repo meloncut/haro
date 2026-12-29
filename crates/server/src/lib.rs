@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod overseas_tests;
 mod catalog;
 mod group_chat;
 use anyhow::Result;
@@ -300,6 +302,9 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/bots/channel-windows", get(get_bot_channel_windows))
         .route("/api/channels/telegram/verify", post(verify_telegram_channel))
         .route("/api/channels/kook/verify", post(verify_kook_channel))
+        .route("/api/channels/{kind}/verify", post(verify_socket_channel).route_layer(axum::middleware::from_fn_with_state(state.clone(), catalog::authorize)))
+        .route("/api/channels/history", post(group_chat::pull_history).route_layer(axum::middleware::from_fn_with_state(state.clone(), catalog::authorize)))
+        .route("/api/messages/attachment", get(get_message_attachment).route_layer(axum::middleware::from_fn_with_state(state.clone(), catalog::authorize)))
         .route("/api/events", get(stream_events))
         .route("/api/kill-switch", post(set_kill_switch))
         .route("/api/sessions", get(get_sessions_page))
@@ -587,6 +592,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
     let mut channel_secret_masks = serde_json::Map::new();
     for bot in &mut settings.bots {
         bot.secret.clear();
+        if bot.channel == haro_core::ChannelKind::Slack { bot.app_id.clear(); }
         for ch in &mut bot.channels {
             let key = haro_channels::channel_runtime_key(&bot.id, &ch.id);
             let has_secret = !ch.secret.is_empty();
@@ -598,6 +604,7 @@ fn masked_settings(mut settings: AppSettings) -> Value {
                 );
             }
             ch.secret.clear();
+            if ch.channel == haro_core::ChannelKind::Slack { ch.app_id.clear(); }
             ch.proxy_url = haro_core::redact_proxy_credentials(&ch.proxy_url);
         }
     }
@@ -665,12 +672,15 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
             bot.secret = existing.secret.clone();
         }
         for ch in &mut bot.channels {
-            let old_ch = existing.channels.iter().find(|c| c.id == ch.id);
+            let old_ch = existing.channels.iter().find(|c| c.id == ch.id && c.channel == ch.channel);
+            if ch.channel == haro_core::ChannelKind::Slack && ch.app_id.trim().is_empty() {
+                if let Some(prev) = old_ch.filter(|c|c.channel == ch.channel) {ch.app_id=prev.app_id.clone();}
+            }
             let token_unchanged = ch.secret.trim().is_empty();
             if token_unchanged {
                 if let Some(prev_ch) = old_ch {
                     ch.secret = prev_ch.secret.clone();
-                } else if ch.id == haro_core::PRIMARY_CHANNEL_ID {
+                } else if ch.id == haro_core::PRIMARY_CHANNEL_ID && existing.channel == ch.channel {
                     ch.secret = existing.secret.clone();
                 }
             }
@@ -935,6 +945,40 @@ struct KookVerifyReq {
     channel_id: Option<String>,
     #[serde(default)]
     bot_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SocketVerifyReq {
+    #[serde(default)] bot_id: String,
+    #[serde(default)] channel_id: String,
+    #[serde(default)] bot_token: String,
+    #[serde(default)] app_token: String,
+    #[serde(default)] proxy_url: String,
+}
+async fn verify_socket_channel(State(st): State<AppState>, axum::extract::Path(kind): axum::extract::Path<String>, Json(req): Json<SocketVerifyReq>) -> Json<Value> {
+    let expected = match kind.as_str() {"discord"=>haro_core::ChannelKind::Discord,"slack"=>haro_core::ChannelKind::Slack,_=>return err(400,"不支持该渠道 / Unsupported channel")};
+    let settings=st.store.load_settings();
+    let saved=settings.bots.iter().find(|b|b.id==req.bot_id).and_then(|b|b.channels.iter().find(|c|c.id==req.channel_id&&c.channel==expected));
+    let token=if req.bot_token.trim().is_empty(){saved.map(|c|c.secret.as_str()).unwrap_or("")}else{req.bot_token.trim()};
+    let app=if req.app_token.trim().is_empty(){saved.map(|c|c.app_id.as_str()).unwrap_or("")}else{req.app_token.trim()};
+    let proxy=if let Some(c)=saved.filter(|c|req.proxy_url==haro_core::redact_proxy_credentials(&c.proxy_url)){c.proxy_url.as_str()}else{req.proxy_url.as_str()};
+    if token.is_empty(){return err(400,"请先填写 Bot Token / Bot Token is required");}
+    let result=if expected==haro_core::ChannelKind::Discord{haro_channels::discord::verify(token,proxy).await}else{haro_channels::slack::verify(token,app,proxy).await};
+    match result {Ok(identity)=>ok(identity),Err(e)=>err(400,e.to_string())}
+}
+
+async fn get_message_attachment(State(st): State<AppState>, Query(q): Query<MessageImageQuery>) -> axum::response::Response {
+    use axum::{http::{StatusCode, header}, response::IntoResponse};
+    let Some(msg)=st.store.get_message_by_uid(q.msg_uid.trim())else{return StatusCode::NOT_FOUND.into_response();};
+    let Some(file)=msg.media_meta.as_ref().and_then(|m|m["files"].as_array()).and_then(|a|a.get(q.index.unwrap_or(0)))else{return StatusCode::NOT_FOUND.into_response();};
+    let Some(path)=file["path"].as_str().map(std::path::PathBuf::from)else{return StatusCode::NOT_FOUND.into_response();};
+    if !haro_channels::incoming::is_managed_attachment_path(&path,&st.data_dir){return StatusCode::FORBIDDEN.into_response();}
+    let Ok(meta)=tokio::fs::metadata(&path).await else{return StatusCode::NOT_FOUND.into_response();};
+    if !meta.is_file()||meta.len()>20<<20{return StatusCode::PAYLOAD_TOO_LARGE.into_response();}
+    match tokio::fs::read(path).await {
+        Ok(bytes)=> ([(header::CONTENT_TYPE,"application/octet-stream"),(header::CONTENT_DISPOSITION,"attachment"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),(header::CACHE_CONTROL,"private, no-store")],bytes).into_response(),
+        Err(_)=>StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn verify_kook_channel(
@@ -1571,14 +1615,17 @@ async fn save_settings(State(st): State<AppState>, Json(mut incoming): Json<AppS
             }
             for ch in &mut bot.channels {
                 ch.secret = ch.secret.trim().to_string();
-                let prev_ch = old_bot.and_then(|prev| prev.channels.iter().find(|c| c.id == ch.id));
+                let prev_ch = old_bot.and_then(|prev| prev.channels.iter().find(|c| c.id == ch.id && c.channel == ch.channel));
+                if ch.channel == haro_core::ChannelKind::Slack && ch.app_id.trim().is_empty() {
+                    if let Some(prev) = prev_ch.filter(|c|c.channel == ch.channel) {ch.app_id=prev.app_id.clone();}
+                }
                 let token_unchanged = ch.secret.is_empty();
                 if token_unchanged
                     && let Some(prev) = old_bot
                 {
                     if let Some(p_ch) = prev_ch {
                         ch.secret = p_ch.secret.clone();
-                    } else if ch.id == haro_core::PRIMARY_CHANNEL_ID && !prev.secret.is_empty() {
+                    } else if ch.id == haro_core::PRIMARY_CHANNEL_ID && prev.channel == ch.channel && !prev.secret.is_empty() {
                         ch.secret = prev.secret.clone();
                     }
                 }
@@ -3178,6 +3225,7 @@ fn resolve_picker_initial_dir(raw: Option<&str>, fallback_home: Option<&str>) ->
         .filter(|p| p.is_dir())
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn parse_osascript_folder_result(
     success: bool,
     stdout: &str,
@@ -3526,6 +3574,8 @@ async fn send_simulator(
     };
     let msg = InboundMessage {
         images: vec![],
+        attachments: vec![],
+        quote: None,
         direct_sent_ms: None,
         msg_uid: format!("sim-{}", Uuid::new_v4().simple()),
         channel: "simulator".into(),
@@ -4080,6 +4130,7 @@ mod tests {
         let (gate, wait) = tokio::sync::oneshot::channel();
         state.inbound_order.lock().unwrap().insert(key, (Uuid::new_v4(), wait));
         let mut msg = InboundMessage {
+            attachments:vec![], quote:None,
             images: vec![haro_core::IncomingImage {
                 url: "http://127.0.0.1/private".into(), key: Some("secret".into()), quoted: false,
             }],

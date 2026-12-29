@@ -400,6 +400,8 @@ mod tests {
     fn message(n: usize, text: &str, mentioned: bool) -> InboundMessage {
         InboundMessage {
             images: vec![],
+            attachments: vec![],
+            quote: None,
             direct_sent_ms: None,
             msg_uid: format!("group-{n}"),
             channel: "simulator".into(),

@@ -215,7 +215,7 @@ impl LocalCliDistiller {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_test_config(
         timeout_sec: u64,
         codex_bin: Option<std::path::PathBuf>,

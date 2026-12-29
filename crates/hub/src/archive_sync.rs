@@ -1,8 +1,9 @@
 use crate::WorkerPool;
+#[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -13,6 +14,7 @@ use tokio::sync::mpsc;
 use haro_core::{EventBus, HarnessKind, Store};
 use haro_harness::HarnessRegistry;
 
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WatchSignal {
     Full,
@@ -64,6 +66,7 @@ impl ReconcileScope {
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn extract_known_session_id(path: &str, known: &HashSet<String>) -> Option<String> {
     let filename = path.rsplit('/').next().unwrap_or(path);
     if let Some(stem) = filename.strip_suffix(".pbtxt") {
@@ -86,6 +89,7 @@ fn extract_known_session_id(path: &str, known: &HashSet<String>) -> Option<Strin
     None
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn classify_fsevent_paths<'a>(
     events: impl IntoIterator<Item = (&'a str, u32)>,
     known: &HashSet<String>,

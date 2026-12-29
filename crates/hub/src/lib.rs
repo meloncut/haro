@@ -1721,6 +1721,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "in-owner-1".into(),
                     channel: "wecom".into(),
@@ -1744,6 +1746,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "in-group-1".into(),
                     channel: "wecom".into(),
@@ -1844,6 +1848,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "sim-pollute-guard-1".into(),
                     channel: "simulator".into(),
@@ -2006,6 +2012,8 @@ mod tests {
         orch.ingest(
             haro_core::InboundMessage {
                 images: vec![],
+                attachments: vec![],
+                quote: None,
                 direct_sent_ms: None,
                 msg_uid: "u-bootstrap-1".into(),
                 channel: "simulator".into(),
@@ -2164,6 +2172,8 @@ mod tests {
         orch.ingest(
             haro_core::InboundMessage {
                 images: vec![],
+                attachments: vec![],
+                quote: None,
                 direct_sent_ms: None,
                 msg_uid: "u-early-1".into(),
                 channel: "simulator".into(),
@@ -2754,6 +2764,8 @@ mod tests {
                 .ingest(
                     haro_core::InboundMessage {
                         images: vec![],
+                        attachments: vec![],
+                        quote: None,
                         direct_sent_ms: None,
                         msg_uid: "in-beta-1".into(),
                         channel: "wecom".into(),
@@ -3014,6 +3026,8 @@ mod tests {
 
         let inbound = |uid: &str, text: &str| InboundMessage {
             images: vec![],
+            attachments: vec![],
+            quote: None,
             direct_sent_ms: None,
             msg_uid: uid.into(),
             channel: "wecom".into(),
@@ -3547,6 +3561,8 @@ mod tests {
             .ingest(
                 InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "m1".into(),
                     channel: "wecom".into(),
@@ -3755,6 +3771,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "sim-owner-dm-1".into(),
                     channel: "simulator".into(),
@@ -3783,6 +3801,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "sim-owner-dm-2".into(),
                     channel: "simulator".into(),
@@ -3810,6 +3830,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "sim-spoof-chat-1".into(),
                     channel: "simulator".into(),
@@ -3837,6 +3859,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "sim-group-1".into(),
                     channel: "simulator".into(),
@@ -3864,6 +3888,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "wecom-fake-owner-1".into(),
                     channel: "wecom".into(),
@@ -3903,6 +3929,8 @@ mod tests {
             .ingest(
                 haro_core::InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
                     msg_uid: "wecom-cross-bot-1".into(),
                     channel: "wecom".into(),
@@ -4500,6 +4528,64 @@ mod tests {
         assert!(!store.completion_pending(id, "dm:wo_owner", 1));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn completion_round_is_sent_once_on_each_supported_channel_adapter() {
+        use haro_channels::{ChannelAdapter, InboundCallback};
+        use haro_core::{BotProfile, ChannelKind};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counter(ChannelKind, Arc<AtomicUsize>, String);
+        #[async_trait]
+        impl ChannelAdapter for Counter {
+            fn kind(&self) -> ChannelKind { self.0 }
+            fn is_online(&self) -> bool { true }
+            async fn start_bot(&self, _: BotProfile, _: InboundCallback) -> anyhow::Result<()> { Ok(()) }
+            async fn stop(&self) {}
+            async fn send_reply(&self, _: &str, _: ChatType, _: &str, _: &str) -> bool { panic!("completion must use the original proactive route") }
+            async fn send_proactive_async(&self, target: &str, _: &str) -> bool {
+                assert_eq!(target, self.2);
+                self.1.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+        for kind in [ChannelKind::WeCom, ChannelKind::Kook, ChannelKind::Telegram, ChannelKind::Discord, ChannelKind::Slack] {
+            let (_unused, store, memory, workers, tmp) = test_orchestrator_with(Arc::new(HeuristicOnlyDistiller));
+            let mut settings = store.load_settings();
+            settings.ensure_bots();
+            settings.relay_task_result_via_orchestrator = false;
+            let bot = &mut settings.bots[0];
+            bot.enabled = true;
+            bot.channels[0].channel = kind;
+            bot.channels[0].enabled = true;
+            let bid = bot.id.clone();
+            let cid = bot.channels[0].id.clone();
+            store.save_settings(&settings).unwrap();
+            let chat = match kind { ChannelKind::Telegram => "tg_123".into(), ChannelKind::Slack => "slack_D123~10.001".into(), _ => format!("{}_123", kind.as_str()) };
+            let sk = format!("dm:{chat}");
+            store.ensure_session(&sk, ChatType::Dm, &chat, "test", TrustTier::Owner).unwrap();
+            store.create_task("T-completion", "completion", "p", "owner_only", HarnessKind::Codex, &tmp.to_string_lossy(), &sk, "running", "test").unwrap();
+            store.record_task_bot("T-completion", &bid).unwrap();
+            store.finish_task("T-completion", "done", "done", Some("validated"), None, None, None).unwrap();
+            let count = Arc::new(AtomicUsize::new(0));
+            let channels = ChannelManager::new();
+            channels.register_channel_adapter(&haro_channels::channel_runtime_key(&bid, &cid), None, Arc::new(Counter(kind, count.clone(), if kind == ChannelKind::Kook { sk.clone() } else { chat })));
+            let bus = EventBus::new(32);
+            let evolution = EvolutionEngine::new(store.clone(), memory.clone(), bus.clone());
+            let orch = Orchestrator::new(store.clone(), memory, HarnessRegistry::with_defaults(), channels, workers, evolution, bus);
+            let info = TaskCompletionInfo { task_id: "T-completion".into(), steps: 1, elapsed_sec: 0.1 };
+            orch.on_task_completed(info.clone()).await;
+            orch.on_task_completed(info).await;
+            orch.recover_completion_notifications();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{kind:?}");
+            assert!(store.is_completion_delivered("T-completion", &sk, 1));
+            assert_eq!(store.recent_messages(Some(&sk), 10).len(), 1);
+            drop(orch);
+            drop(_unused);
+            drop(store);
+            let _ = std::fs::remove_dir_all(tmp);
+        }
     }
 
     #[tokio::test]

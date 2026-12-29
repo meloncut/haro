@@ -809,16 +809,25 @@ impl Orchestrator {
     /// 统一消息入口：幂等入库 -> 滤噪/静默缓冲 -> 防抖合批 -> 唤醒对应窗口总管。
     pub async fn ingest(&self, msg: InboundMessage, flush_immediately: bool) -> Value {
         let session_key = format!("{}:{}", msg.chat_type.as_str(), msg.chat_id);
-        let media = if msg.images.is_empty() {
+        let settings = self.settings();
+        let source_channel = settings.bots.iter().find(|b| Some(b.id.as_str()) == msg.bot_id.as_deref())
+            .and_then(|b| b.channels.iter().find(|c| Some(c.id.as_str()) == msg.channel_id.as_deref()));
+        if matches!(msg.channel.as_str(), "discord" | "slack") && source_channel.is_none_or(|c| !c.enabled) {
+            return json!({"status":"channel_disabled", "session_key":session_key});
+        }
+        let media = if msg.images.is_empty() && msg.attachments.is_empty() && msg.quote.is_none() {
             None
         } else {
             if self.store.get_message_by_uid(&msg.msg_uid).is_some() {
                 return json!({"status": "duplicate_ignored", "session_key": session_key});
             }
             let root = self.memory.memory_path().parent().map(PathBuf::from);
-            Some(haro_channels::incoming::receive_for_channel(&msg.channel, &msg.images, root).await)
+            Some(haro_channels::incoming::receive_message(&msg, source_channel, root).await)
         };
         let settings = self.settings();
+        if source_channel.is_some_and(|c|c.enabled && c.channel.as_str() == msg.channel) && !settings.bots.iter().any(|b| Some(b.id.as_str()) == msg.bot_id.as_deref() && b.channels.iter().any(|c| Some(c.id.as_str()) == msg.channel_id.as_deref() && c.enabled && c.channel.as_str() == msg.channel)) {
+            return json!({"status":"channel_disabled", "session_key":session_key});
+        }
         if let Some(raw_bid) = msg.bot_id.as_deref() {
             let bid = raw_bid.trim();
             if !bid.is_empty() {
@@ -875,7 +884,7 @@ impl Orchestrator {
         }
 
         // 2. 若已配置企微自建应用凭证且当前消息来自企微渠道，非阻塞异步拉取真名并缓存
-        if is_real_channel && msg.channel != "telegram" {
+        if is_real_channel && msg.channel == "wecom" {
             self.maybe_schedule_contact_lookup(&settings, &msg.sender_id, "user");
             if msg.chat_type == ChatType::Group {
                 self.maybe_schedule_contact_lookup(&settings, &msg.chat_id, "group");

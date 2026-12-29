@@ -50,7 +50,7 @@ impl Endpoint {
 }
 
 #[derive(Default)]
-struct Engine(Mutex<Vec<TurnRequest>>, AtomicBool, AtomicBool);
+struct Engine(Mutex<Vec<TurnRequest>>, AtomicBool, AtomicBool, AtomicBool, tokio::sync::Notify);
 #[async_trait::async_trait]
 impl Harness for Engine {
     fn kind(&self) -> HarnessKind {
@@ -82,7 +82,11 @@ impl Harness for Engine {
         if let Some(ready) = hooks.on_session_ready {
             ready(sid.clone())
         }
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        if self.3.load(Ordering::SeqCst) {
+            self.4.notified().await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
         Ok(TurnResult {
             session_id: sid,
             reply_text: "模拟完成".into(),
@@ -155,6 +159,8 @@ impl Lab {
             explicit_trust_tier: None,
             chat_display_name: None,
             images: vec![],
+            attachments: vec![],
+            quote: None,
             direct_sent_ms: Some(Utc::now().timestamp_millis()),
         }
     }
@@ -307,6 +313,8 @@ async fn rejects_ambiguity_non_owner_replay_quotes_expiry_and_undelivered_detail
 #[tokio::test]
 async fn race_queue_and_start_failure_are_distinct() {
     let l = Lab::new();
+    // Hold the first worker until the queue assertion, independent of CI load.
+    l.engine.3.store(true, Ordering::SeqCst);
     l.o.workers.set_max_concurrent_workers(Some(1));
     l.seed("one", "发布模拟站 A", "deploy", RELEASE);
     l.seed("two", "发布模拟站 B", "deploy", RELEASE);
@@ -329,7 +337,12 @@ async fn race_queue_and_start_failure_are_distinct() {
     l.o.ingest(m, true).await;
     assert!(l.wx.last().contains("已排队"), "{}", l.wx.last());
     l.engine.1.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    l.engine.4.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while l.o.store.get_task("two").unwrap().status != "failed" || !l.wx.last().contains("启动失败") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("queued worker must fail and notify");
     assert_eq!(l.engine.0.lock().unwrap().len(), 2);
     assert_eq!(l.o.store.get_task("two").unwrap().status, "failed");
     assert_eq!(l.status("two"), "approved");
@@ -403,7 +416,11 @@ async fn crash_before_and_after_claim_and_old_pending_are_safe() {
         l.o.store.get_task("pending").unwrap().status,
         "waiting_approval"
     );
-    tokio::time::sleep(Duration::from_millis(550)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while l.o.store.get_task("queued").unwrap().status != "done" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("recovered worker must complete");
     assert_eq!(l.o.store.get_task("queued").unwrap().status, "done");
     assert_eq!(l.engine.0.lock().unwrap().len(), 1);
 }

@@ -105,6 +105,8 @@ pub(super) struct PullHistory {
     #[serde(flatten)]
     query: GroupQuery,
     limit: usize,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 pub(super) async fn pull_history(
@@ -118,13 +120,25 @@ pub(super) async fn pull_history(
         Ok(v) => v,
         Err(e) => return err(400, e.to_string()),
     };
-    if !session.session_key.starts_with("group:kook_") {
-        return err(400, "仅支持 KOOK 群频道");
-    }
+    let Some(kind) =
+        haro_core::infer_channel_kind_from_session_key(&session.session_key).filter(|k| {
+            matches!(
+                k,
+                haro_core::ChannelKind::Kook
+                    | haro_core::ChannelKind::Discord
+                    | haro_core::ChannelKind::Slack
+            )
+        })
+    else {
+        return err(
+            400,
+            "该渠道不支持历史补拉 / History is not available for this channel",
+        );
+    };
     let candidates = bot
         .channels
         .iter()
-        .filter(|ch| ch.enabled && ch.channel == haro_core::ChannelKind::Kook)
+        .filter(|ch| ch.enabled && ch.channel == kind)
         .collect::<Vec<_>>();
     let explicit = candidates
         .iter()
@@ -140,20 +154,17 @@ pub(super) async fn pull_history(
     } else if candidates.len() == 1 {
         candidates[0]
     } else {
-        return err(400, "无法唯一确定群所属 KOOK 渠道，请先配置该群的渠道归属");
+        return err(400, "无法唯一确定群所属渠道，请先配置渠道归属");
     };
-    let Some(adapter) = st
-        .channels
-        .exact_adapter(&bot.id, &ch.id, haro_core::ChannelKind::Kook)
-    else {
-        return err(409, "KOOK 渠道未在线");
+    let Some(adapter) = st.channels.exact_adapter(&bot.id, &ch.id, kind) else {
+        return err(409, "渠道未在线");
     };
     let Ok(_permit) = HISTORY_PERMIT.try_acquire() else {
         return err(409, "历史补拉正在进行，请稍后重试");
     };
     let rows = match tokio::time::timeout(
         std::time::Duration::from_secs(90),
-        adapter.fetch_history(&session.chat_id, req.limit),
+        adapter.fetch_history_page(&session.chat_id, req.limit, req.cursor.as_deref()),
     )
     .await
     {
@@ -169,12 +180,13 @@ pub(super) async fn pull_history(
     let still_enabled = || {
         st.store.load_settings().bots.iter().any(|b| {
             b.id == bot.id
-                && b.channels.iter().any(|c| {
-                    c.id == ch.id && c.enabled && c.channel == haro_core::ChannelKind::Kook
-                })
+                && b.channels
+                    .iter()
+                    .any(|c| c.id == ch.id && c.enabled && c.channel == kind)
         })
     };
-    for row in rows.into_iter().take(req.limit) {
+    let next_cursor = rows.next_cursor;
+    for row in rows.messages.into_iter().take(req.limit) {
         if tokio::time::Instant::now() >= deadline {
             warning = "部分附件补档耗时较长，本次已暂停；可再次补拉".into();
             break;
@@ -183,34 +195,46 @@ pub(super) async fn pull_history(
             warning = "渠道已停用，补档已暂停".into();
             break;
         }
-        let m = row.message;
+        let mut m = row.message;
+        if matches!(
+            kind,
+            haro_core::ChannelKind::Discord | haro_core::ChannelKind::Slack
+        ) {
+            m.msg_uid = format!("{}:{}", bot.id, m.msg_uid);
+        }
         if st.store.get_message_by_uid(&m.msg_uid).is_some() {
             duplicates += 1;
             continue;
         }
-        let media = if m.images.is_empty() {
+        let media = if m.images.is_empty() && m.attachments.is_empty() && m.quote.is_none() {
             None
         } else {
             Some(
-                haro_channels::incoming::receive_for_channel(
-                    "kook",
-                    &m.images,
-                    Some(st.data_dir.clone()),
-                )
-                .await,
+                haro_channels::incoming::receive_message(&m, Some(ch), Some(st.data_dir.clone()))
+                    .await,
             )
         };
         if !still_enabled() {
             warning = "渠道已停用，补档已暂停".into();
             break;
         }
+        let history_session_key = format!("{}:{}", m.chat_type.as_str(), m.chat_id);
+        if history_session_key != session.session_key {
+            let _ = st.store.ensure_session(
+                &history_session_key,
+                m.chat_type,
+                &m.chat_id,
+                &format!("{} · Thread", session.display_name),
+                haro_core::TrustTier::External,
+            );
+        }
         let inserted = st.store.insert_message_full(
             &m.msg_uid,
-            "kook",
+            kind.as_str(),
             &bot.id,
             ChatType::Group,
-            &session.chat_id,
-            &session.session_key,
+            &m.chat_id,
+            &format!("{}:{}", m.chat_type.as_str(), m.chat_id),
             &m.sender_id,
             &m.sender_name,
             if row.outgoing { "out" } else { "in" },
@@ -247,7 +271,7 @@ pub(super) async fn pull_history(
         st.bus.publish("session_updated", &s);
     }
     ok(
-        json!({"imported":imported,"duplicates":duplicates,"failed":failed,"warning":warning,"session_key":session.session_key,"tokens_used":0}),
+        json!({"imported":imported,"duplicates":duplicates,"failed":failed,"next_cursor":if failed == 0 && warning.is_empty() {next_cursor} else {req.cursor},"warning":warning,"session_key":session.session_key,"tokens_used":0}),
     )
 }
 
@@ -258,11 +282,11 @@ mod tests {
     use haro_channels::{ChannelAdapter, HistoryMessage, InboundCallback};
     use tower::ServiceExt;
 
-    struct HistoryAdapter;
+    struct HistoryAdapter(haro_core::ChannelKind);
     #[async_trait]
     impl ChannelAdapter for HistoryAdapter {
         fn kind(&self) -> haro_core::ChannelKind {
-            haro_core::ChannelKind::Kook
+            self.0
         }
         fn is_online(&self) -> bool {
             true
@@ -275,16 +299,22 @@ mod tests {
             panic!("history must not reply")
         }
         async fn fetch_history(&self, target: &str, limit: usize) -> Result<Vec<HistoryMessage>> {
-            assert_eq!(target, "kook_123");
+            assert!(target.starts_with(match self.0 {
+                haro_core::ChannelKind::Slack => "slack_",
+                haro_core::ChannelKind::Discord => "discord_",
+                _ => "kook_",
+            }));
             assert_eq!(limit, 50);
             Ok(vec![HistoryMessage {
                 created_at: 123_000,
                 outgoing: false,
                 message: InboundMessage {
                     images: vec![],
+                    attachments: vec![],
+                    quote: None,
                     direct_sent_ms: None,
-                    msg_uid: "kook:old".into(),
-                    channel: "kook".into(),
+                    msg_uid: format!("{}:old", self.0.as_str()),
+                    channel: self.0.as_str().into(),
                     bot_id: None,
                     channel_id: None,
                     chat_type: ChatType::Group,
@@ -302,100 +332,108 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_history_is_idempotent_zero_ai_and_config_isolated() {
-        let (st, _) = crate::tests::test_app_state();
-        let mut settings = st.store.load_settings();
-        settings.ensure_bots();
-        let bot = &mut settings.bots[0];
-        let bid = bot.id.clone();
-        bot.channels[0].channel = haro_core::ChannelKind::Kook;
-        bot.channels[0].enabled = true;
-        bot.channels[0]
-            .window_configs
-            .push(haro_core::ChannelWindowConfig {
-                session_key: "group:kook_123".into(),
-                reply_mode: None,
-                permission_group_id: None,
-            });
-        let cid = bot.channels[0].id.clone();
-        st.store.save_settings(&settings).unwrap();
-        st.store
-            .ensure_session(
-                "group:kook_123",
-                ChatType::Group,
-                "kook_123",
-                "测试群",
-                TrustTier::External,
-            )
-            .unwrap();
-        st.channels.register_channel_adapter(
-            &format!("{bid}:{cid}"),
-            None,
-            Arc::new(HistoryAdapter),
-        );
-        let app = build_router(st.clone(), None);
-        let payload = json!({"session_key":"group:kook_123","bot_id":bid,"limit":50});
-        let make_req = |token: Option<&str>| {
-            let mut r = axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/channels/kook/history")
-                .header("content-type", "application/json");
-            if let Some(token) = token {
-                r = r.header("x-haro-token", token);
-            }
-            r.body(axum::body::Body::from(payload.to_string())).unwrap()
-        };
-        let denied = app.clone().oneshot(make_req(None)).await.unwrap();
-        assert_eq!(denied.status(), 401);
-        for expected in [1, 0] {
-            let res = app
-                .clone()
-                .oneshot(make_req(Some(st.local_access_token.as_str())))
-                .await
+        for (kind, chat_id) in [
+            (haro_core::ChannelKind::Kook, "kook_123"),
+            (haro_core::ChannelKind::Discord, "discord_123"),
+            (haro_core::ChannelKind::Slack, "slack_C123~10.001"),
+        ] {
+            let session_key = format!("group:{chat_id}");
+            let (st, _) = crate::tests::test_app_state();
+            let mut settings = st.store.load_settings();
+            settings.ensure_bots();
+            let bot = &mut settings.bots[0];
+            let bid = bot.id.clone();
+            bot.channels[0].channel = kind;
+            bot.channels[0].enabled = true;
+            bot.channels[0]
+                .window_configs
+                .push(haro_core::ChannelWindowConfig {
+                    session_key: session_key.clone(),
+                    reply_mode: None,
+                    permission_group_id: None,
+                });
+            let cid = bot.channels[0].id.clone();
+            st.store.save_settings(&settings).unwrap();
+            st.store
+                .ensure_session(
+                    &session_key,
+                    ChatType::Group,
+                    chat_id,
+                    "测试群",
+                    TrustTier::External,
+                )
                 .unwrap();
-            assert_eq!(res.status(), 200);
-            let data: Value = serde_json::from_slice(
-                &axum::body::to_bytes(res.into_body(), 65536).await.unwrap(),
-            )
-            .unwrap();
-            assert_eq!(data["status_code"], 0);
-            assert_eq!(data["data"]["imported"], expected);
-            assert_eq!(data["data"]["tokens_used"], 0);
+            st.channels.register_channel_adapter(
+                &format!("{bid}:{cid}"),
+                None,
+                Arc::new(HistoryAdapter(kind)),
+            );
+            let app = build_router(st.clone(), None);
+            let payload = json!({"session_key":&session_key,"bot_id":bid,"limit":50});
+            let make_req = |token: Option<&str>| {
+                let mut r = axum::http::Request::builder()
+                    .method("POST")
+                    .uri(if kind == haro_core::ChannelKind::Kook {
+                        "/api/channels/kook/history"
+                    } else {
+                        "/api/channels/history"
+                    })
+                    .header("content-type", "application/json");
+                if let Some(token) = token {
+                    r = r.header("x-haro-token", token);
+                }
+                r.body(axum::body::Body::from(payload.to_string())).unwrap()
+            };
+            let denied = app.clone().oneshot(make_req(None)).await.unwrap();
+            assert_eq!(denied.status(), 401);
+            for expected in [1, 0] {
+                let res = app
+                    .clone()
+                    .oneshot(make_req(Some(st.local_access_token.as_str())))
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), 200);
+                let data: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(res.into_body(), 65536).await.unwrap(),
+                )
+                .unwrap();
+                assert_eq!(data["status_code"], 0);
+                assert_eq!(data["data"]["imported"], expected);
+                assert_eq!(data["data"]["tokens_used"], 0);
+            }
+            let rows = st.store.group_context(&bid, false, &session_key, 20);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].created_at, 123_000);
+            assert!(
+                st.store
+                    .get_session(&session_key)
+                    .unwrap()
+                    .harness_session_id
+                    .is_none()
+            );
+            let q = GroupQuery {
+                session_key: session_key.clone(),
+                bot_id: Some("nonexistent".into()),
+            };
+            assert!(resolve(&st, &q).is_err());
+            let req = SaveGroupConfig {
+                query: GroupQuery {
+                    session_key: session_key.clone(),
+                    bot_id: Some(bid.clone()),
+                },
+                config: GroupChatConfig {
+                    role: "客服群".into(),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(
+                save_config(State(st.clone()), Json(req)).await.0["status_code"],
+                0
+            );
+            assert_eq!(
+                st.store.group_chat_config(&bid, &session_key).unwrap().role,
+                "客服群"
+            );
         }
-        let rows = st.store.group_context(&bid, false, "group:kook_123", 20);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].created_at, 123_000);
-        assert!(
-            st.store
-                .get_session("group:kook_123")
-                .unwrap()
-                .harness_session_id
-                .is_none()
-        );
-        let q = GroupQuery {
-            session_key: "group:kook_123".into(),
-            bot_id: Some("nonexistent".into()),
-        };
-        assert!(resolve(&st, &q).is_err());
-        let req = SaveGroupConfig {
-            query: GroupQuery {
-                session_key: "group:kook_123".into(),
-                bot_id: Some(bid.clone()),
-            },
-            config: GroupChatConfig {
-                role: "客服群".into(),
-                ..Default::default()
-            },
-        };
-        assert_eq!(
-            save_config(State(st.clone()), Json(req)).await.0["status_code"],
-            0
-        );
-        assert_eq!(
-            st.store
-                .group_chat_config(&bid, "group:kook_123")
-                .unwrap()
-                .role,
-            "客服群"
-        );
     }
 }

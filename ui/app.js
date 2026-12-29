@@ -53,6 +53,8 @@
   };
   let onboardingDismissedThisSession = false;
   let telegramInlineFeedback = {};
+  const historyCursors = {};
+  function historyKey(sess) { return (messagesFilter.botId || "all") + ":" + sess.session_key; }
   let refreshTimer = null;
   let skillEditDrafts = {};
   let expandedSkillIds = {};
@@ -387,6 +389,8 @@
       secretLabel: "Bot Token（KOOK 开发者中心）",
       desc: "官方 WebSocket 长连接 · 国内直连免代理"
     },
+    {kind: "discord", name: "Discord", supported: true, idLabel: "", secretLabel: "Bot Token", desc: "Gateway · DM / Guild / Thread · Proxy"},
+    {kind: "slack", name: "Slack", supported: true, idLabel: "App-Level Token (xapp-)", secretLabel: "Bot Token (xoxb-)", desc: "Socket Mode · DM / Channel / Thread · Proxy"},
     {
       kind: "feishu",
       name: "飞书",
@@ -1106,7 +1110,8 @@
     if (wecomOnline) onlineNames.push("企微");
     if (tgOnline) onlineNames.push("Telegram");
     if (kookOnline) onlineNames.push("KOOK");
-    if (onlineNames.length > 1) {
+    ["discord", "slack"].forEach(function (kind) { const channel = findChannelStatus(kind); if (channel && channel.online) onlineNames.push(channelName(kind)); });
+    if (onlineNames.length > 1 || (onlineNames.length && !wecomOnline && !tgOnline && !kookOnline)) {
       brandDot.classList.add("online");
       brandText.textContent = onlineNames.join(" · ") + " 在线";
     } else if (wecomOnline) {
@@ -1128,7 +1133,7 @@
   }
 
   function isSupportedChannelKind(kind) {
-    return kind === "wecom" || kind === "telegram" || kind === "kook";
+    return ["wecom", "telegram", "kook", "discord", "slack"].includes(kind);
   }
 
   function isBotOnline(bot) {
@@ -1414,7 +1419,7 @@
         const onlineKinds = [];
         supportedChannels.forEach(function (c) {
           if (isChannelOnline(bot.id, c)) {
-            const label = c.channel === "telegram" ? "Telegram" : (c.channel === "kook" ? "KOOK" : "企微");
+            const label = window.HaroUiHelpers.formatChannelShortLabel(c.channel, "");
             if (onlineKinds.indexOf(label) === -1) {
               onlineKinds.push(label);
             }
@@ -2570,7 +2575,7 @@
     const online = isChannelOnline(botDraft.id, ch);
     const supported = isSupportedChannelKind(ch.channel);
     const rtStatus = getChannelRuntimeStatus(botDraft.id, ch);
-    const hasErr = Boolean(supported && ch.enabled && !online && rtStatus.last_error);
+    const hasErr = Boolean(supported && ch.enabled && rtStatus.last_error);
     const statusBadge = el("ch-panel-status-badge");
     if (statusBadge) {
       statusBadge.className = "ch-status-badge"
@@ -2578,7 +2583,7 @@
       if (!supported) {
         statusBadge.textContent = "● 架构预留";
       } else if (online) {
-        statusBadge.textContent = "● 已连接";
+        statusBadge.textContent = hasErr ? "● 已连接 · 发送异常" : "● 已连接";
       } else if (hasErr) {
         statusBadge.textContent = "● 连接异常";
       } else {
@@ -2587,7 +2592,7 @@
     }
     const usernamePill = el("ch-panel-username-pill");
     if (usernamePill) {
-      const isTokenOnly = ch.channel === "telegram" || ch.channel === "kook";
+      const isTokenOnly = ["telegram", "kook", "discord", "slack"].includes(ch.channel);
       const uname = isTokenOnly ? (rtStatus.bot_username || ch.bot_username || "") : "";
       if (uname) {
         usernamePill.textContent = ch.channel === "telegram"
@@ -2607,7 +2612,7 @@
     if (credSummary) {
       const secretSaved = hasChannelSecret(botDraft.id, ch);
       const secretMask = getChannelSecretMask(botDraft.id, ch);
-      if (ch.channel === "telegram") {
+      if (["telegram", "discord", "slack"].includes(ch.channel)) {
         const connHint = online
           ? "官方长轮询在线"
           : (hasErr ? ("连接失败：" + rtStatus.last_error) : (ch.enabled ? "官方长轮询 · 等待连接" : "已暂停连接"));
@@ -2617,7 +2622,7 @@
         const proxyPart = ch.proxy_url && ch.proxy_url.trim()
           ? "已配自定义代理"
           : "沿用系统/环境代理";
-        credSummary.textContent = connHint + " · " + tokPart + " · " + proxyPart;
+        credSummary.textContent = (hasErr ? rtStatus.last_error : (ch.channel === "telegram" ? connHint : (online ? "Socket online / 长连接在线" : (ch.enabled ? "Connecting / 正在连接" : "Paused / 已暂停")))) + " · " + tokPart + " · " + proxyPart;
       } else if (ch.channel === "kook") {
         const connHint = online
           ? "官方 WebSocket 长连接在线"
@@ -3372,6 +3377,10 @@
         btn.className = "cfg-segment-btn" + (selected ? " selected" : "");
         btn.textContent = meta.supported ? meta.name : (meta.name + " · 预留");
         btn.addEventListener("click", function () {
+          if (d.channel !== meta.kind) {
+            d.secret = ""; d.app_id = ""; d.bot_username = ""; d.window_configs = [];
+            channelModalState.verifyFeedback = null;
+          }
           d.channel = meta.kind;
           renderChannelCredModal();
         });
@@ -3382,25 +3391,35 @@
     const meta = CHANNEL_META.find(function (m) { return m.kind === d.channel; }) || CHANNEL_META[0];
     const isTg = d.channel === "telegram";
     const isKook = d.channel === "kook";
-    const isTokenOnly = isTg || isKook;
+    const isSocket = d.channel === "discord" || d.channel === "slack";
+    const guide = {
+      discord: "1. Developer Portal → New Application → Bot → Reset Token.\n2. Enable Message Content Intent (Privileged Gateway Intents).\n3. OAuth2 → bot scope: View Channels, Send Messages, Send Messages in Threads, Read Message History, Attach Files. Invite bot to your server. Private threads require membership.\n4. Paste Bot Token, set proxy if needed, Test Connection, then Save. DM: allow messages from server members. / 开启消息内容权限、邀请入服后保存。",
+      slack: "1. Create Slack App → Socket Mode ON. App-Level Token: connections:write → xapp-.\n2. Bot Scopes: chat:write, files:read, files:write, channels:history, groups:history, im:history, mpim:history, app_mentions:read.\n3. Subscribe bot events: message.channels, message.groups, message.im, message.mpim, app_mention. Enable Messages tab in App Home. Install/Reinstall to Workspace → xoxb-.\n4. Invite bot into each channel, enter both tokens, Test Connection, then Save. Replies remain in the original Thread. External unlisted apps may only fetch 15 history messages per minute. / 开启 Socket Mode、订阅事件、安装后邀请入群。",
+      telegram: "1. Open @BotFather → /newbot → copy Bot Token.\n2. Add bot to your group. For smart participation, @BotFather → /setprivacy → Disable; remove and re-add the bot if needed.\n3. DM: open the bot and press Start. Set proxy if needed, Test Connection, then Save. Telegram does not offer arbitrary past-chat history to bots. / 智能插话需关闭 Group Privacy。"
+    };
+    if (el("ch-modal-setup-guide")) el("ch-modal-setup-guide").textContent = guide[d.channel] || "";
+
+    const isTokenOnly = isTg || isKook || d.channel === "discord";
     if (el("ch-modal-appid-field")) {
       el("ch-modal-appid-field").classList.toggle("hidden", isTokenOnly);
     }
     if (el("ch-modal-proxy-field")) {
-      el("ch-modal-proxy-field").classList.toggle("hidden", !isTg);
+      el("ch-modal-proxy-field").classList.toggle("hidden", !(isTg || isSocket));
     }
     if (el("ch-modal-verify-row")) {
-      el("ch-modal-verify-row").classList.toggle("hidden", !isTokenOnly);
+      el("ch-modal-verify-row").classList.toggle("hidden", !(isTokenOnly || isSocket));
     }
     if (el("lbl-ch-modal-appid")) {
       el("lbl-ch-modal-appid").textContent = meta.idLabel || "Bot ID";
+      el("ch-modal-appid").type = d.channel === "slack" ? "password" : "text";
+      el("ch-modal-appid").placeholder = d.channel === "slack" ? "xapp-… · 留空保留已保存 Token / Leave blank to keep saved token" : "Bot ID / App ID";
     }
     if (el("lbl-ch-modal-secret")) {
       el("lbl-ch-modal-secret").textContent = meta.secretLabel;
     }
     if (el("ch-modal-secret-badge")) {
       const savedCh = isEdit ? botDraft.channels[channelModalState.editIndex] : null;
-      const saved = Boolean(savedCh && hasChannelSecret(botDraft.id, savedCh));
+      const saved = Boolean(savedCh && savedCh.channel === d.channel && hasChannelSecret(botDraft.id, savedCh));
       const mask = savedCh ? getChannelSecretMask(botDraft.id, savedCh) : "";
       el("ch-modal-secret-badge").textContent = saved
         ? ("（已保存" + (mask ? " " + mask : "") + "）")
@@ -3666,10 +3685,10 @@
       return;
     }
     const d = channelModalState.draft;
-    const shortLabels = { wecom: "企业微信", telegram: "Telegram", kook: "KOOK", feishu: "飞书", dingtalk: "钉钉" };
+    const shortLabels = { discord: "Discord", slack: "Slack", wecom: "企业微信", telegram: "Telegram", kook: "KOOK", feishu: "飞书", dingtalk: "钉钉" };
     const cleanName = String(el("ch-modal-name") ? el("ch-modal-name").value : d.name || "").trim()
       || ((shortLabels[d.channel] || d.channel) + " · " + ((botDraft.name || "").trim() || "新渠道"));
-    const isTokenOnly = d.channel === "telegram" || d.channel === "kook";
+    const isTokenOnly = ["telegram", "kook", "discord"].includes(d.channel);
     const nextChannel = {
       id: d.id || ("ch_" + Date.now().toString(36)),
       name: cleanName,
@@ -3677,10 +3696,10 @@
       enabled: Boolean(el("ch-modal-enabled") ? el("ch-modal-enabled").checked : d.enabled),
       app_id: isTokenOnly ? "" : String(el("ch-modal-appid") ? el("ch-modal-appid").value : d.app_id || "").trim(),
       secret: String(el("ch-modal-secret") ? el("ch-modal-secret").value : d.secret || "").trim(),
-      proxy_url: d.channel === "telegram" ? String(el("ch-modal-proxy") ? el("ch-modal-proxy").value : d.proxy_url || "").trim() : "",
+      proxy_url: ["telegram", "discord", "slack"].includes(d.channel) ? String(el("ch-modal-proxy") ? el("ch-modal-proxy").value : d.proxy_url || "").trim() : "",
       bot_username: d.channel === "telegram"
         ? String(d.bot_username || "").trim().replace(/^@+/, "")
-        : (d.channel === "kook" ? String(d.bot_username || "").trim() : ""),
+        : String(d.bot_username || "").trim(),
       default_permission_group_id: d.default_permission_group_id || "guest",
       window_configs: Array.isArray(d.window_configs) ? d.window_configs : []
     };
@@ -7897,6 +7916,7 @@
     const botLabel = activeBot ? ((activeBot.name || "").trim() || "数字员工") : "全部机器人";
     const sess = findActiveChatSession();
     el("kook-history-controls").classList.toggle("hidden", !window.HaroGroupChat.canPullHistory(sess));
+    el("btn-kook-pull-history").textContent = sess && historyCursors[historyKey(sess)] ? "继续拉取历史 / Next page" : "拉取历史";
 
     const titleEl = el("chat-active-title");
     const subEl = el("chat-active-subtitle");
@@ -9288,7 +9308,33 @@
     if (expandKey) {
       bubble.setAttribute("data-expand-key", expandKey);
     }
-    const inboundImages = m.direction === "in" && Array.isArray(m.media_meta?.images)
+    if (m.media_meta && m.media_meta.quote) {
+      const quote = document.createElement("blockquote"); quote.className = "msg-quote";
+      quote.textContent = (m.media_meta.quote.sender || "Reply / 引用") + "\n" + (m.media_meta.quote.text || ""); bubble.appendChild(quote);
+    }
+    (Array.isArray(m.media_meta?.files) ? m.media_meta.files : []).forEach(function (file, index) {
+      const tag = document.createElement(file.path && !file.error ? "a" : "span"); tag.className = "msg-file-tag";
+      tag.textContent = (file.quoted ? "↪ " : "📎 ") + (file.name || "Attachment") + (file.error ? " · " + file.error : (file.bytes ? " · " + Math.ceil(file.bytes / 1024) + " KB" : ""));
+      if (file.path && !file.error) {
+        tag.href = "#";
+        tag.addEventListener("click", async function (event) {
+          event.preventDefault();
+          if (tag.dataset.downloading) return;
+          tag.dataset.downloading = "1";
+          try {
+            const response = await fetch(apiBase + "/api/messages/attachment?msg_uid=" + encodeURIComponent(m.msg_uid) + "&index=" + index, {headers: {"x-haro-token": localAccessToken}});
+            if (!response.ok) throw new Error("Attachment unavailable / 附件不可用");
+            const url = URL.createObjectURL(await response.blob());
+            const link = document.createElement("a"); link.href = url; link.download = file.name || "attachment";
+            document.body.appendChild(link); link.click(); link.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+          } catch (error) { showToast(error.message || "Download failed / 下载失败"); }
+          finally { delete tag.dataset.downloading; }
+        });
+      }
+      bubble.appendChild(tag);
+    });
+    const inboundImages = Array.isArray(m.media_meta?.images)
       ? m.media_meta.images
       : [];
     const hasRenderableInboundImage = inboundImages.some(function (item) {
@@ -10099,12 +10145,12 @@
         name: String(ch.name || "").trim() || channelName(ch.channel || "wecom"),
         channel: ch.channel || "wecom",
         enabled: Boolean(ch.enabled),
-        app_id: (isTg || isKook) ? "" : String(ch.app_id || "").trim(),
+        app_id: (isTg || isKook || ch.channel === "discord") ? "" : String(ch.app_id || "").trim(),
         secret: String(ch.secret || "").trim(),
-        proxy_url: isTg ? String(ch.proxy_url || "").trim() : "",
+        proxy_url: ["telegram", "discord", "slack"].includes(ch.channel) ? String(ch.proxy_url || "").trim() : "",
         bot_username: isTg
           ? String(ch.bot_username || "").trim().replace(/^@+/, "")
-          : (isKook ? String(ch.bot_username || "").trim() : ""),
+          : String(ch.bot_username || "").trim(),
         default_permission_group_id: String(ch.default_permission_group_id || "guest").trim(),
         window_configs: (ch.window_configs || []).map(function (wc) {
           return {
@@ -11263,6 +11309,21 @@
         }
         const d = channelModalState.draft;
         const tokVal = el("ch-modal-secret") ? el("ch-modal-secret").value.trim() : (d.secret || "");
+        if (d.channel === "discord" || d.channel === "slack") {
+          const testedKind = d.channel;
+          const button = el("btn-ch-modal-tg-verify"); button.disabled = true;
+          channelModalState.verifyFeedback = {status: "testing", message: "Testing connection… / 正在测试连接"};
+          const payload = {bot_id: botDraft.id || "", channel_id: channelModalState.editIndex >= 0 ? d.id : "", bot_token: tokVal, app_token: el("ch-modal-appid").value.trim(), proxy_url: el("ch-modal-proxy").value.trim()};
+          apiPost("/api/channels/" + d.channel + "/verify", payload).then(function (res) {
+            if (!res || res.status_code !== 0) throw new Error(res && res.status_msg || "Connection failed");
+            if (channelModalState.draft !== d || d.channel !== testedKind) return;
+            const data = res.data || res; d.bot_username = data.username || "";
+            channelModalState.verifyFeedback = {status: "ok", message: (data.username || "Connected") + " · " + (data.warning || "")};
+          }).catch(function (e) {if (channelModalState.draft === d && d.channel === testedKind) channelModalState.verifyFeedback = {status:"error", message:String(e.message || e)};})
+            .finally(function () {button.disabled = false; if (channelModalState.draft === d) renderChannelCredModal();});
+          return;
+        }
+
         if (d.channel === "kook") {
           runKookVerifyRequest({
             botId: botDraft.id,
@@ -12153,15 +12214,17 @@
       const sess = findActiveChatSession();
       if (!window.HaroGroupChat.canPullHistory(sess)) return;
       const btn = el("btn-kook-pull-history");
-      const payload = Object.assign(groupQuery(sess), {limit: Number(el("kook-history-limit").value)});
+      const payload = Object.assign(groupQuery(sess), {limit: Number(el("kook-history-limit").value), cursor: historyCursors[historyKey(sess)] || null});
+      const cursorKey = historyKey(sess);
       btn.disabled = true; btn.textContent = "正在补拉…";
-      apiPost("/api/channels/kook/history", payload).then(function (res) {
+      apiPost("/api/channels/history", payload).then(function (res) {
+        if (res && res.status_code === 0) historyCursors[cursorKey] = res.data.next_cursor || null;
         if (res.status_code !== 0) throw new Error(res.status_msg);
         showToast("已补齐 " + res.data.imported + " 条，跳过重复 " + res.data.duplicates + " 条" + (res.data.warning ? "；" + res.data.warning : ""));
         const current = findActiveChatSession();
         if (current && current.session_key === sess.session_key) return loadMessagesWindow({direction:"replace",scrollToBottom:false});
       }).catch(function (error) {showToast("历史补拉失败：" + error.message);}).finally(function () {
-        btn.disabled = false; btn.textContent = "拉取历史";
+        btn.disabled = false; const current = findActiveChatSession(); btn.textContent = current && historyCursors[historyKey(current)] ? "继续拉取历史 / Next page" : "拉取历史";
       });
     });
 
@@ -12220,7 +12283,7 @@
           selectBot(targetBot, { resetSubTab: false });
           if (activeSess && botDraft && Array.isArray(botDraft.channels)) {
             const shortLbl = window.HaroUiHelpers.formatChannelShortLabel(activeSess.channel, activeSess.session_key);
-            const wantKind = shortLbl === "Telegram" ? "telegram" : (shortLbl === "KOOK" ? "kook" : "wecom");
+            const wantKind = ({Telegram:"telegram", KOOK:"kook", Discord:"discord", Slack:"slack"})[shortLbl] || "wecom";
             const matchedCh = botDraft.channels.find(function (c) { return c && c.channel === wantKind; });
             if (matchedCh) {
               activeChannelId = matchedCh.id;

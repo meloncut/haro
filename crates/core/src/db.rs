@@ -4325,7 +4325,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COALESCE((SELECT bot_id FROM task_bot_origins WHERE task_id=?1),
             (SELECT CASE WHEN count(DISTINCT bot_id)=1 THEN min(bot_id) END FROM messages
-             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook') AND bot_id!=''))",
+             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook','discord','slack') AND bot_id!=''))",
             params![t.task_id,t.created_by_session,t.created_at],|r|r.get(0)).ok()
             .or_else(||crate::desktop_dm_bot_id(&t.created_by_session).map(str::to_owned))
     }
@@ -4335,7 +4335,7 @@ impl Store {
         // Legacy rows have no bot column. Never infer from a later message.
         conn.query_row("SELECT COALESCE((SELECT bot_id FROM approval_origins WHERE approval_id=?1),
             (SELECT CASE WHEN count(DISTINCT bot_id)=1 THEN min(bot_id) END FROM messages
-             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook') AND bot_id!=''))",
+             WHERE session_key=?2 AND created_at<=?3 AND direction='in' AND channel IN ('wecom','telegram','kook','discord','slack') AND bot_id!=''))",
             params![ap.approval_id,ap.session_key,ap.created_at], |r|r.get(0)).ok()
             .or_else(||crate::desktop_dm_bot_id(&ap.session_key).map(str::to_owned))
     }

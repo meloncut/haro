@@ -18,7 +18,7 @@
   function modes(group) {
     return group ? [["mention_only", "仅 @ 回复"], ["auto", "智能插话"]] : [["auto", "自动回复"], ["mention_only", "仅 @ 回复"], ["silent", "静默观察"]];
   }
-  function canPullHistory(session) { return !!session && session.chat_type === "group" && /^group:kook_[0-9]+$/.test(session.session_key || "") && !session.is_virtual; }
+  function canPullHistory(session) { return !!session && session.chat_type === "group" && /^group:(?:kook_[0-9]+|discord_[0-9]+|slack_[CG][A-Z0-9]+(?:~[0-9]+\.[0-9]+)?)$/.test(session.session_key || "") && !session.is_virtual; }
   const api = { defaults: defaults, config: config, modes: modes, canPullHistory: canPullHistory };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.HaroGroupChat = api;

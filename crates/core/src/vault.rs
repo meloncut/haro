@@ -536,6 +536,8 @@ pub fn effective_unix_socket_path(cache_dir: &Path, filename: &str) -> PathBuf {
 }
 
 pub fn write_atomic_file(path: &Path, content: &[u8], owner_only: bool) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = owner_only;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

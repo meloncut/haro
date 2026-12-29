@@ -1082,3 +1082,10 @@ testFirstBotOnboardingHelpers();
 testTaskResumeUiHelpers();
 testChannelDeleteAndLegacyKookCardHelpers();
 console.log("ALL UI HELPERS UNIT TESTS PASSED (15/15)");
+
+for (const [kind, id, label] of [["discord", "123456", "Discord"], ["slack", "C123~1700000000.001", "Slack"]]) {
+  assert.equal(Helpers.formatChannelShortLabel(kind, ""), label);
+  assert.equal(Helpers.normalizeChannelSessionKey(kind, "group", id), "group:" + kind + "_" + id);
+  assert.equal(Helpers.formatChannelShortLabel("", "group:" + kind + "_" + id), label);
+}
+console.log("Overseas channel labels and Thread routing passed");

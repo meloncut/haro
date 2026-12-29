@@ -317,3 +317,16 @@ testSearchHighlightAndCharCount();
 testNoUnsafeInnerHtmlInUi();
 testMarkdownEdgeAndLinearPerformance();
 console.log("ALL UI MARKDOWN UNIT TESTS PASSED (5/5)");
+
+const copyDoc = createMockDocument();
+const originalCode = 'const token = "<untrusted>";\n' + 'console.log("😀");\n'.repeat(500);
+const copyRoot = HaroMarkdown.renderSafeMarkdown('```js\n' + originalCode + '```', {document: copyDoc});
+const copyButton = walkElements(copyRoot).find(e => e.tagName === 'BUTTON');
+assert.ok(copyButton && copyButton.getAttribute('aria-label').includes('Copy code'));
+let copiedCode = '';
+Object.defineProperty(globalThis, 'navigator', {configurable:true,value:{clipboard:{writeText:async text => {copiedCode=text;}}}});
+await copyButton.onclick();
+assert.equal(copiedCode, originalCode.trimEnd());
+assert.ok(copyButton.textContent.includes('Copied'));
+delete globalThis.navigator;
+console.log('Long code copy preserves exact text and Unicode');

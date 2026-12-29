@@ -1,3 +1,7 @@
+pub mod overseas;
+pub mod discord;
+pub mod slack;
+pub mod socket_channel;
 pub mod incoming;
 pub mod contacts;
 pub mod kook;
@@ -44,6 +48,11 @@ pub struct HistoryMessage {
     pub outgoing: bool,
 }
 
+pub struct HistoryPage {
+    pub messages: Vec<HistoryMessage>,
+    pub next_cursor: Option<String>,
+}
+
 /// 单个渠道连接实例的实时运行态（供前端「接入渠道」面板展示在线状态、已校验 `@username` 与脱敏失败原因）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChannelRuntimeStatus {
@@ -70,6 +79,9 @@ pub trait ChannelAdapter: Send + Sync {
     async fn stop(&self);
     async fn fetch_history(&self, _target: &str, _limit: usize) -> Result<Vec<HistoryMessage>> {
         anyhow::bail!("该渠道不支持历史补拉")
+    }
+    async fn fetch_history_page(&self, target: &str, limit: usize, _cursor: Option<&str>) -> Result<HistoryPage> {
+        Ok(HistoryPage { messages: self.fetch_history(target, limit).await?, next_cursor: None })
     }
     async fn start_stream(&self, _session_key: &str, _initial_text: &str) -> bool {
         false
@@ -164,7 +176,8 @@ impl ChannelManager {
                 ChannelKind::WeCom => {
                     !ch_cfg.app_id.trim().is_empty() && !ch_cfg.secret.trim().is_empty()
                 }
-                ChannelKind::Telegram | ChannelKind::Kook => !ch_cfg.secret.trim().is_empty(),
+                ChannelKind::Telegram | ChannelKind::Kook | ChannelKind::Discord => !ch_cfg.secret.trim().is_empty(),
+                ChannelKind::Slack => !ch_cfg.secret.trim().is_empty() && !ch_cfg.app_id.trim().is_empty(),
                 ChannelKind::Feishu | ChannelKind::DingTalk => false,
             };
             if !has_required_creds {
@@ -235,14 +248,22 @@ impl ChannelManager {
             let cid = ch_cfg.id.clone();
             let rkey = runtime_key.clone();
             let cb = on_inbound.clone();
+            let active_configs = self.active_configs.clone();
+            let expected_sig = sig.clone();
             let wrapped: InboundCallback = Arc::new(move |mut msg| {
+                if !active_configs.lock().unwrap().get(&rkey).is_some_and(|s| s == &expected_sig) { return; }
+
                 let sk = format!("{}:{}", msg.chat_type.as_str(), msg.chat_id);
                 record_session_bot(&session_route, sk, rkey.clone());
+                if matches!(msg.channel.as_str(), "discord" | "slack") { msg.msg_uid = format!("{}:{}", bid, msg.msg_uid); }
                 msg.bot_id = Some(bid.clone());
                 msg.channel_id = Some(cid.clone());
                 cb(msg);
             });
 
+            // Publish the accepted generation before spawning a receiver: a fast first
+            // event must not be discarded between start() and adapter registration.
+            self.active_configs.lock().unwrap().insert(runtime_key.clone(), sig.clone());
             match ch_cfg.channel {
                 ChannelKind::WeCom => {
                     let mut single_bot = normalized.clone();
@@ -261,6 +282,8 @@ impl ChannelManager {
                             .lock()
                             .unwrap()
                             .insert(runtime_key, sig.clone());
+                    } else {
+                        self.active_configs.lock().unwrap().remove(&runtime_key);
                     }
                 }
                 ChannelKind::Telegram => {
@@ -300,6 +323,12 @@ impl ChannelManager {
                         .lock()
                         .unwrap()
                         .insert(runtime_key, sig.clone());
+                }
+                ChannelKind::Discord | ChannelKind::Slack => {
+                    let ch = Arc::new(socket_channel::SocketChannel::new(ch_cfg.channel));
+                    let _ = ch.start_channel(ch_cfg.clone(), wrapped).await;
+                    self.channels.lock().unwrap().insert(runtime_key.clone(), ch);
+                    self.active_configs.lock().unwrap().insert(runtime_key, sig.clone());
                 }
                 ChannelKind::Feishu | ChannelKind::DingTalk => {}
             }
@@ -440,6 +469,7 @@ impl ChannelManager {
                     ChannelKind::WeCom => haro_channelss_cfg.push((b, c)),
                     ChannelKind::Telegram => telegram_channels_cfg.push((b, c)),
                     ChannelKind::Kook => kook_channels_cfg.push((b, c)),
+                    ChannelKind::Discord | ChannelKind::Slack => {},
                     ChannelKind::Feishu => {
                         feishu_enabled |= c.enabled;
                         feishu_configured |= !c.app_id.trim().is_empty();
@@ -501,7 +531,7 @@ impl ChannelManager {
                 .and_then(|st| st.last_error.clone())
         });
 
-        vec![
+        let mut result = vec![
             ChannelInfo {
                 kind: ChannelKind::WeCom,
                 display_name: ChannelKind::WeCom.display_name().into(),
@@ -569,7 +599,15 @@ impl ChannelManager {
                 online: false,
                 note: "入口架构已预留，待后续版本接入钉钉 Stream 模式".into(),
             },
-        ]
+        ];
+        for kind in [ChannelKind::Discord, ChannelKind::Slack] {
+            let configs = settings.bots.iter().flat_map(|b| b.channels.iter().filter(move |c| c.channel == kind).map(move |c| (b,c))).collect::<Vec<_>>();
+            result.push(ChannelInfo {kind, display_name:kind.display_name().into(),supported:true,
+                enabled:configs.iter().any(|(_,c)|c.enabled), configured:configs.iter().any(|(_,c)|!c.secret.is_empty() && (kind != ChannelKind::Slack || !c.app_id.is_empty())),
+                online:configs.iter().any(|(b,c)|*ch_online.get(&channel_runtime_key(&b.id,&c.id)).unwrap_or(&false)),
+                note:configs.iter().find_map(|(b,c)|ch_runtime.get(&channel_runtime_key(&b.id,&c.id)).and_then(|s|s.last_error.clone())).unwrap_or_else(||"官方长连接：私聊、频道、Thread 与富媒体 / Socket connection".into()) });
+        }
+        result
     }
 
     fn pick_channel(&self, session_key: &str) -> Option<Arc<dyn ChannelAdapter>> {
