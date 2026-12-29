@@ -218,7 +218,9 @@ pub fn parse_event(
     if !valid_ts(ts) {
         return None;
     }
-    let thread = v["thread_ts"].as_str().filter(|t| valid_ts(t));
+    // Slack adds thread_ts == ts to a parent once replies exist. It remains a
+    // channel message; only actual replies are routed to a Thread here.
+    let thread = v["thread_ts"].as_str().filter(|t| valid_ts(t) && *t != ts);
     let mut text = clean_mrkdwn(strv(v, "text"), bot);
     let mut attachments = Vec::new();
     let mut rich = Vec::new();
@@ -507,7 +509,13 @@ async fn history_page_at(
         if let Some(ts) = thread {
             item["thread_ts"] = json!(ts);
         }
-        if let Some(message) = parse_event(&item, strv(&me, "user_id"), &cfg.id, true) {
+        if let Some(mut message) = parse_event(&item, strv(&me, "user_id"), &cfg.id, true) {
+            if thread.is_some_and(|ts| strv(&item, "ts") == ts) {
+                // The same parent can already exist in the channel. Preserve
+                // that row and give its Thread context copy a stable identity.
+                message.chat_id = chat.to_owned();
+                message.msg_uid.push_str(":thread-root");
+            }
             let time = strv(&item, "ts")
                 .parse::<f64>()
                 .map(|n| (n * 1000.0) as i64)
@@ -610,7 +618,7 @@ mod tests {
         let calls: Calls = Arc::default();
         let app=Router::new().route("/{*path}",any(|State(c):State<Calls>,req:Request|async move{
             let path=req.uri().to_string();assert_eq!(req.headers()["authorization"],"Bearer xoxb-test");let body=to_bytes(req.into_body(),1<<20).await.unwrap();c.lock().unwrap().push((path.clone(),String::from_utf8_lossy(&body).into()));
-            Json(if path=="/auth.test"{json!({"ok":true,"user_id":"BOT"})}else if path.starts_with("/conversations.replies"){json!({"ok":true,"messages":[{"user":"U1","ts":"11.001","text":"past"}],"response_metadata":{"next_cursor":"next-page"}})}else{json!({"ok":true,"ts":"10.001"})})
+            Json(if path=="/auth.test"{json!({"ok":true,"user_id":"BOT"})}else if path.starts_with("/conversations.replies"){json!({"ok":true,"messages":[{"user":"U1","ts":"10.001","thread_ts":"10.001","text":"parent plan"},{"user":"U1","ts":"11.001","text":"past"}],"response_metadata":{"next_cursor":"next-page"}})}else{json!({"ok":true,"ts":"10.001"})})
         })).with_state(calls.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -639,6 +647,16 @@ mod tests {
             .unwrap();
         assert_eq!(page.next_cursor.as_deref(), Some("next-page"));
         assert_eq!(page.messages[0].message.chat_id, "slack_C1~10.001");
+        assert_eq!(page.messages.len(), 2);
+        let root = &page.messages[0].message;
+        let live_root = parse_event(&json!({"channel":"C1","user":"U1","ts":"10.001","text":"parent plan"}), "BOT", "sl", false).unwrap();
+        assert_ne!(root.msg_uid, live_root.msg_uid, "Thread root must not collide with an existing channel row");
+        assert_eq!(root.content, "parent plan");
+        assert!(root.quote.is_none());
+        assert_eq!(page.messages[1].message.chat_id, root.chat_id);
+        assert_eq!(page.messages[1].message.msg_uid, "slack:sl:C1:11.001");
+        let again = history_page_at(&http, &cfg, "slack_C1~10.001", 50, None, &base).await.unwrap();
+        assert_eq!(again.messages[0].message.msg_uid, root.msg_uid, "Repeated history must remain idempotent");
         let calls = calls.lock().unwrap();
         let sent = calls
             .iter()
@@ -660,6 +678,17 @@ mod tests {
         assert!(history.0.contains("limit=15"));
         assert!(history.0.contains("ts=10.001"));
         server.abort();
+    }
+    #[test]
+    fn thread_parent_stays_in_channel_when_slack_adds_thread_ts() {
+        let mut event = json!({"type":"message","channel":"C1","user":"U1","ts":"10.001","text":"parent plan"});
+        let live = parse_event(&event, "BOT", "sl", false).unwrap();
+        event["thread_ts"] = json!("10.001");
+        let history = parse_event(&event, "BOT", "sl", true).unwrap();
+        assert_eq!(live.chat_id, "slack_C1");
+        assert_eq!(history.chat_id, live.chat_id);
+        assert_eq!(history.msg_uid, live.msg_uid);
+        assert!(history.quote.is_none());
     }
     #[test]
     fn rich_event_thread_and_duplicate_identity() {

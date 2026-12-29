@@ -387,6 +387,11 @@ pub fn is_managed_attachment_path(path: &Path, root: &Path) -> bool {
 /// Process locators only in memory. Signed URLs, API file paths and Bearer tokens never
 /// enter persisted metadata; failures retain a readable filename and a fixed diagnosis.
 pub async fn receive_message(msg: &haro_core::InboundMessage, cfg: Option<&haro_core::BotChannelConfig>, root: Option<PathBuf>) -> Receipt {
+    if cfg.is_some_and(|c| !c.enabled || c.channel.as_str() != msg.channel
+        || msg.channel_id.as_deref().is_some_and(|id| id != c.id)) {
+        // Reject before constructing a client or downloading any image/file.
+        return Receipt(json!({"images":[],"files":[{"error":"渠道配置已变更，附件未下载"}]}));
+    }
     let mut receipt = receive_for_channel(&msg.channel, &msg.images, root.clone()).await;
     if let Some(quote) = &msg.quote { receipt.0["quote"] = json!(quote); }
     receipt.0["files"] = json!([]);
@@ -461,6 +466,19 @@ mod tests {
     use super::*;
     use aes::cipher::BlockEncryptMut;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn changed_channel_credentials_are_rejected_before_any_attachment_request() {
+        let msg = crate::slack::parse_event(&json!({"channel":"C1","user":"U1","ts":"10.001","text":"file","files":[{"id":"F1","name":"note.txt","url_private":"https://files.slack.com/private"}]}), "BOT", "sl", false).unwrap();
+        let mut cfg: haro_core::BotChannelConfig = serde_json::from_value(json!({"id":"sl","name":"test","channel":"discord","enabled":true,"secret":"test-wrong-platform-token"})).unwrap();
+        for case in 0..3 {
+            if case == 1 { cfg.channel = haro_core::ChannelKind::Slack; cfg.enabled = false; }
+            if case == 2 { cfg.enabled = true; cfg.id = "different-account".into(); }
+            let receipt = tokio::time::timeout(Duration::from_secs(1), receive_message(&msg, Some(&cfg), None)).await.unwrap();
+            assert_eq!(receipt.metadata()["files"][0]["error"], "渠道配置已变更，附件未下载");
+            assert!(!receipt.metadata().to_string().contains("test-wrong-platform-token"));
+        }
+    }
 
     #[tokio::test]
     async fn overseas_untrusted_media_is_redacted_and_attachments_have_owned_lifecycle() {

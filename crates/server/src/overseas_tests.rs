@@ -2,6 +2,47 @@ use super::*;
 use axum::{body::Body, http::Request};
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn queued_inbound_is_discarded_after_platform_token_or_enabled_changes() {
+    for change in ["platform", "token", "disabled"] {
+        let (st, tmp) = crate::tests::test_app_state();
+        st.store.set_kill_switch(true).unwrap();
+        let mut settings = st.store.load_settings();
+        settings.ensure_bots();
+        let bot = &mut settings.bots[0];
+        bot.channels[0].channel = haro_core::ChannelKind::Slack;
+        bot.channels[0].enabled = true;
+        bot.channels[0].secret = "xoxb-test-old".into();
+        let bid = bot.id.clone();
+        let cid = bot.channels[0].id.clone();
+        st.store.save_settings(&settings).unwrap();
+        let mut msg = haro_channels::slack::parse_event(&json!({"channel":"C1","user":"U1","ts":"10.001","text":"queued"}), "BOT", &cid, false).unwrap();
+        msg.bot_id = Some(bid.clone());
+        let key = (Some(bid), "group:slack_C1".to_string());
+        let (gate, wait) = tokio::sync::oneshot::channel();
+        st.inbound_order.lock().unwrap().insert(key.clone(), (Uuid::new_v4(), wait));
+        st.inbound_callback()(msg.clone());
+        match change {
+            "platform" => settings.bots[0].channels[0].channel = haro_core::ChannelKind::Discord,
+            "token" => settings.bots[0].channels[0].secret = "xoxb-test-new".into(),
+            _ => settings.bots[0].channels[0].enabled = false,
+        }
+        st.store.save_settings(&settings).unwrap();
+        gate.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while st.inbound_order.lock().unwrap().contains_key(&key) {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert!(st.store.get_message_by_uid(&msg.msg_uid).is_none(), "stale message persisted after {change}");
+        if change == "platform" {
+            assert_eq!(st.orchestrator.ingest(msg, false).await["status"], "channel_disabled");
+        }
+        drop(st);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+}
+
 #[test]
 fn desktop_settings_scrub_slack_app_and_bot_tokens() {
     let mut s = AppSettings::default();

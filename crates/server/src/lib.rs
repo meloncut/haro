@@ -144,6 +144,7 @@ impl AppState {
         let order = self.inbound_order.clone();
         Arc::new(move |msg| {
             let o = orch.clone();
+            let source = o.inbound_source_channel(&msg);
             // Reserve order synchronously, before task scheduling or image downloads.
             let order = order.clone();
             let key = (msg.bot_id.clone(), format!("{}:{}", msg.chat_type.as_str(), msg.chat_id));
@@ -154,7 +155,11 @@ impl AppState {
                 if let Some((_, wait)) = previous {
                     let _ = wait.await;
                 }
-                o.ingest(msg, false).await;
+                // Check again after waiting for earlier downloads: a saved
+                // card can change platform, credentials or be disabled meanwhile.
+                if source == o.inbound_source_channel(&msg) {
+                    o.ingest(msg, false).await;
+                }
                 let mut map = order.lock().unwrap();
                 if map.get(&key).is_some_and(|entry| entry.0 == id) {
                     map.remove(&key);
