@@ -3339,6 +3339,11 @@ async fn pick_directory_windows(prompt_text: &str, initial_dir: Option<&Path>) -
          }}"
     );
     let mut cmd = tokio::process::Command::new("powershell.exe");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
         .kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output())

@@ -9,7 +9,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -367,7 +366,7 @@ impl LocalCliDistiller {
             return None;
         }
 
-        let mut cmd = Command::new(&bin);
+        let mut cmd = haro_harness::build_native_command(&bin);
         cmd.arg("exec")
             .arg("--ephemeral")
             .arg("-s")
@@ -450,7 +449,7 @@ impl LocalCliDistiller {
         let bin = self.resolved_claude_binary()?;
         let tmp_dir = std::env::temp_dir();
 
-        let mut cmd = Command::new(&bin);
+        let mut cmd = haro_harness::build_native_command(&bin);
         cmd.current_dir(&tmp_dir)
             .arg("-p")
             .arg("--no-session-persistence")

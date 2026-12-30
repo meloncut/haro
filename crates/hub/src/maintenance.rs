@@ -990,6 +990,12 @@ fn collect_linked_worktree_candidates(ws_root: &Path) -> Vec<PathBuf> {
 
 fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.arg("-C").arg(dir);
     let ssh = haro_core::resolve_active_ssh_env();
     haro_core::apply_ssh_env_to_std_command(&mut cmd, ssh.as_ref());

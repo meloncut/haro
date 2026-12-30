@@ -4571,8 +4571,9 @@ mod tests {
             let channels = ChannelManager::new();
             channels.register_channel_adapter(&haro_channels::channel_runtime_key(&bid, &cid), None, Arc::new(Counter(kind, count.clone(), if kind == ChannelKind::Kook { sk.clone() } else { chat })));
             let bus = EventBus::new(32);
-            let evolution = EvolutionEngine::new(store.clone(), memory.clone(), bus.clone());
-            let orch = Orchestrator::new(store.clone(), memory, HarnessRegistry::with_defaults(), channels, workers, evolution, bus);
+            let evolution = EvolutionEngine::with_distiller(store.clone(), memory.clone(), bus.clone(), Arc::new(HeuristicOnlyDistiller));
+            let orch = Orchestrator::new(store.clone(), memory, HarnessRegistry::with_defaults(), channels, workers, evolution, bus)
+                .with_catalog_classifier(Arc::new(HeuristicOnlyCatalogClassifier));
             let info = TaskCompletionInfo { task_id: "T-completion".into(), steps: 1, elapsed_sec: 0.1 };
             orch.on_task_completed(info.clone()).await;
             orch.on_task_completed(info).await;

@@ -393,7 +393,7 @@ fn unwrap_windows_batch_shim(bin: &std::path::Path) -> Option<(PathBuf, Vec<Stri
 
 /// 跨平台构造异步子进程命令：在 Windows 上自动解包 `.bat`/`.cmd` 封装脚本直调底层原生 `.exe`
 /// （避免 Rust CVE-2024-24576 限制对带换行符参数报 `batch file arguments are invalid`），并隐藏控制台黑框。
-pub(crate) fn build_native_command(bin: &std::path::Path) -> tokio::process::Command {
+pub fn build_native_command(bin: &std::path::Path) -> tokio::process::Command {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

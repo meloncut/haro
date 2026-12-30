@@ -233,6 +233,160 @@ where
     mode
 }
 
+#[cfg(target_os = "windows")]
+mod windows_job {
+    use core::ffi::c_void;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    pub(super) struct JobHandle(*mut c_void);
+
+    impl Drop for JobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// 创建带有 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Windows Job Object，
+    /// 当主进程正常退出或异常闪退时由内核自动级联回收全部子进程，彻底杜绝僵尸终端窗口。
+    pub(super) fn create_kill_on_close_job() -> Result<JobHandle, u32> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return Err(GetLastError());
+            }
+            let handle = JobHandle(job);
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                handle.0,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                return Err(GetLastError());
+            }
+            Ok(handle)
+        }
+    }
+
+    pub(super) fn attach_current_process() -> Result<(), u32> {
+        let handle = create_kill_on_close_job()?;
+        unsafe {
+            let ok = AssignProcessToJobObject(handle.0, GetCurrentProcess());
+            if ok == 0 {
+                return Err(GetLastError());
+            }
+        }
+        // 句柄故意驻留至进程结束，由 Windows 内核在进程退出/闪退时自动关闭句柄并终止作业内全部子进程。
+        std::mem::forget(handle);
+        Ok(())
+    }
+}
+
+fn append_crash_log_entry(log_path: &std::path::Path, entry: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    file.write_all(entry.as_bytes())?;
+    file.flush()
+}
+
+fn install_crash_log_hook(data_dir: &std::path::Path) {
+    let log_path = data_dir.join("logs").join("crash.log");
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let ts_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let thread_name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "=== HARO PANIC [unix={ts_secs}] pid={} thread={thread_name} at {location} ===\n{payload}\n{bt}\n\n",
+            std::process::id()
+        );
+        let _ = append_crash_log_entry(&log_path, &entry);
+        prev_hook(info);
+    }));
+}
+
 fn main() {
     let launch_mode = parse_launch_mode(std::env::args().skip(1));
 
@@ -261,6 +415,12 @@ fn main() {
     }
     let data_dir = runtime.data_dir();
     let cache_dir = runtime.cache_dir();
+
+    install_crash_log_hook(&data_dir);
+    #[cfg(target_os = "windows")]
+    if let Err(code) = windows_job::attach_current_process() {
+        tracing::warn!(error_code = code, "绑定 Windows Job Object 级联退出失败（继续启动）");
+    }
     let dup_action = match launch_mode {
         LaunchMode::NoActivate => DuplicateAction::SilentExit,
         LaunchMode::Normal | LaunchMode::ProbeRunning => DuplicateAction::Activate,
@@ -571,5 +731,36 @@ mod tests {
                 "external route must open in system browser: {external}"
             );
         }
+    }
+
+    #[test]
+    fn crash_log_helper_creates_parent_and_appends_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "haro-crash-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let log_file = dir.join("logs").join("crash.log");
+        append_crash_log_entry(&log_file, "line-1\n").unwrap();
+        append_crash_log_entry(&log_file, "line-2\n").unwrap();
+        let content = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(content, "line-1\nline-2\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_job_object_struct_and_creation_succeed() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            std::mem::size_of::<windows_job::JobObjectExtendedLimitInformation>(),
+            144
+        );
+        let job = windows_job::create_kill_on_close_job()
+            .expect("SetInformationJobObject(KILL_ON_JOB_CLOSE) must succeed");
+        drop(job);
     }
 }
