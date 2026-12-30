@@ -4561,6 +4561,10 @@
     const ownerInput = el("pref-owner-display-name");
     const corpIdInput = el("pref-wecom-corp-id");
     const corpSecInput = el("pref-wecom-corp-secret");
+    const closeToTrayInput = el("pref-close-to-tray");
+    if (closeToTrayInput && (resetEditor || active !== closeToTrayInput)) {
+      closeToTrayInput.checked = settings.close_to_tray !== false;
+    }
     if (resetEditor || (active !== ownerInput)) {
       ownerInput.value = settings.owner_display_name || "主人";
     }
@@ -11546,6 +11550,25 @@
     });
 
     el("btn-save-bot").addEventListener("click", saveCurrentBot);
+
+    const closeToTrayToggle = el("pref-close-to-tray");
+    if (closeToTrayToggle) {
+      closeToTrayToggle.addEventListener("change", function () {
+        const enabled = Boolean(closeToTrayToggle.checked);
+        apiPost("/api/preferences", { close_to_tray: enabled }).then(function (res) {
+          if (res.status_code === 0) {
+            showToast(enabled ? "已开启：关闭窗口时最小化到托盘并在后台运行" : "已关闭：关闭窗口时将直接退出应用");
+            loadState(false);
+          } else {
+            closeToTrayToggle.checked = !enabled;
+            showToast("保存失败：" + res.status_msg);
+          }
+        }).catch(function (err) {
+          closeToTrayToggle.checked = !enabled;
+          showToast("保存请求失败：" + (err && err.message ? err.message : "网络错误"));
+        });
+      });
+    }
 
     el("btn-save-preferences").addEventListener("click", function () {
       const payload = {

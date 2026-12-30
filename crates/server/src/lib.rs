@@ -1688,6 +1688,7 @@ struct PreferencesReq {
     clear_wecom_corp_secret: bool,
     #[serde(default)]
     ui_theme: Option<String>,
+    close_to_tray: Option<bool>,
 }
 
 async fn save_preferences(
@@ -1712,6 +1713,9 @@ async fn save_preferences(
             return err(400, "界面主题仅支持 light 或 dark");
         }
         settings.ui_theme = t;
+    }
+    if let Some(close_to_tray) = req.close_to_tray {
+        settings.close_to_tray = close_to_tray;
     }
     let mut corp_updated = false;
     if let Some(ref cid) = req.wecom_corp_id {

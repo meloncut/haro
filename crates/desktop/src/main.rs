@@ -537,7 +537,7 @@ fn main() {
                 });
             }
 
-            // macOS 顶部菜单栏托盘（单击托盘随时唤出控制台）
+            // 托盘常驻入口（Windows 左键/双击直接唤出窗口、右键弹出菜单；macOS 顶部菜单栏托盘）
             let open_item =
                 MenuItem::with_id(app, "open", "打开哈罗中枢（Haro）", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 Haro", true, None::<&str>)?;
@@ -551,16 +551,25 @@ fn main() {
                     "quit" => app.exit(0),
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event
-                    {
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
                         show_main_window(tray.app_handle());
                     }
+                    _ => {}
                 });
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                tray_builder = tray_builder.show_menu_on_left_click(false);
+            }
 
             #[cfg(target_os = "macos")]
             {
@@ -585,11 +594,21 @@ fn main() {
             tray_builder.build(app)?;
             Ok(())
         })
-        // 点关闭按钮时缩到顶部菜单栏常驻后台，不杀掉企微长连接
+        // 按用户配置决定关闭窗口时的行为：默认最小化到系统托盘保持后台运行，不杀掉渠道长连接；关闭该选项则直接退出应用
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                let close_to_tray = window
+                    .app_handle()
+                    .state::<AppState>()
+                    .store
+                    .load_settings()
+                    .close_to_tray;
+                if close_to_tray {
+                    let _ = window.hide();
+                    api.prevent_close();
+                } else {
+                    window.app_handle().exit(0);
+                }
             }
         })
         .build(tauri::generate_context!())

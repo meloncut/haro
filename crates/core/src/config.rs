@@ -1638,6 +1638,8 @@ pub struct AppSettings {
     pub owner_display_name: String,
     #[serde(default = "default_ui_theme")]
     pub ui_theme: String,
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
     #[serde(default)]
     pub maintenance: SpaceGovernanceSettings,
 }
@@ -1648,6 +1650,10 @@ fn default_owner_display_name() -> String {
 
 fn default_ui_theme() -> String {
     "light".into()
+}
+
+fn default_close_to_tray() -> bool {
+    true
 }
 
 fn default_auto_reflect_tasks() -> bool {
@@ -1709,6 +1715,7 @@ impl Default for AppSettings {
             bots: Vec::new(),
             owner_display_name: default_owner_display_name(),
             ui_theme: default_ui_theme(),
+            close_to_tray: default_close_to_tray(),
             maintenance: SpaceGovernanceSettings::default(),
         }
     }
@@ -2546,6 +2553,7 @@ mod tests {
         assert_eq!(restored.max_concurrent_workers, 4);
         assert!(restored.tasks_project_id.is_empty());
         assert_eq!(restored.owner_display_name, "主人");
+        assert!(restored.close_to_tray);
         assert_eq!(restored.ui_theme, "light");
         assert!(restored.channels.wecom.corp_id.is_empty());
         assert!(restored.channels.wecom.corp_secret.is_empty());
