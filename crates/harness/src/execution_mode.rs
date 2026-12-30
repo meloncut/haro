@@ -34,8 +34,70 @@ pub fn validate_mode(engine: HarnessKind, mode: ExecutionMode, readonly: bool) -
     );
     Ok(())
 }
+
+/// Read only the declaration and wrapped description of this exact option.
+fn option_help(help: &str, option: &str) -> Option<String> {
+    let mut lines = help.lines();
+    let first = lines.find(|line| {
+        let line = line.trim_start();
+        line.starts_with('-')
+            && line
+                .split_whitespace()
+                .map(|token| token.trim_end_matches(','))
+                .take_while(|token| token.starts_with('-'))
+                .any(|token| token == option)
+    })?;
+    let indent = first.len() - first.trim_start().len();
+    let mut block = first.trim().to_owned();
+    for line in lines {
+        if line.trim().is_empty()
+            || line.trim_start().starts_with('-')
+            || line.len() - line.trim_start().len() <= indent
+        {
+            break;
+        }
+        block.push(' ');
+        block.push_str(line.trim());
+    }
+    Some(block)
+}
+
+fn claude_advertises_mode(help: &str, mode: &str) -> bool {
+    let Some(block) = option_help(help, "--permission-mode") else {
+        return false;
+    };
+    let lower = block.to_ascii_lowercase();
+    ["choices:", "possible values:", "supported modes:"]
+        .iter()
+        .any(|label| {
+            let Some((_, choices)) = lower.split_once(label) else {
+                return false;
+            };
+            let choices = choices.split([')', ']']).next().unwrap_or("");
+            choices
+                .split(',')
+                .any(|choice| choice.trim().trim_matches(['\"', '\'', '[']) == mode)
+        })
+}
+
 pub fn validate_cli_help(engine: HarnessKind, mode: ExecutionMode, help: &str) -> Result<()> {
     validate_mode(engine, mode, false)?;
+    if engine == HarnessKind::ClaudeCode {
+        let native = match mode {
+            ExecutionMode::ReadOnly => "plan",
+            ExecutionMode::Normal => "default",
+            ExecutionMode::Auto => "auto",
+        };
+        ensure!(
+            claude_advertises_mode(help, native)
+                && (mode != ExecutionMode::ReadOnly
+                    || ["--tools", "--strict-mcp-config"]
+                        .iter()
+                        .all(|flag| option_help(help, flag).is_some())),
+            "installed {engine} CLI does not advertise requested {mode:?} mode; no fallback was attempted"
+        );
+        return Ok(());
+    }
     let flags: &[&str] = match (engine, mode) {
         (HarnessKind::Codex, ExecutionMode::ReadOnly) => {
             &["--sandbox", "read-only", "--ask-for-approval"]
@@ -50,14 +112,6 @@ pub fn validate_cli_help(engine: HarnessKind, mode: ExecutionMode, help: &str) -
             "workspace-write",
             "--ask-for-approval",
         ],
-        (HarnessKind::ClaudeCode, ExecutionMode::ReadOnly) => &[
-            "--permission-mode",
-            "plan",
-            "--tools",
-            "--strict-mcp-config",
-        ],
-        (HarnessKind::ClaudeCode, ExecutionMode::Normal) => &["--permission-mode", "default"],
-        (HarnessKind::ClaudeCode, ExecutionMode::Auto) => &["--permission-mode", "auto"],
         _ => unreachable!(),
     };
     ensure!(
@@ -110,6 +164,46 @@ pub async fn verify_cli_mode(bin: &Path, engine: HarnessKind, mode: ExecutionMod
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn p1_claude_modes_must_be_advertised_in_the_permission_option() {
+        let valid = "  --permission-mode <mode>  Permission mode (choices: \"acceptEdits\", \"default\",\n                            \"plan\", \"auto\")\n  --tools <tools> Tools\n  --strict-mcp-config Use only configured MCP servers";
+        for mode in [
+            ExecutionMode::Normal,
+            ExecutionMode::Auto,
+            ExecutionMode::ReadOnly,
+        ] {
+            assert!(validate_cli_help(HarnessKind::ClaudeCode, mode, valid).is_ok());
+        }
+        for invalid in [
+            "--permission-mode <mode> Permission mode (choices: default, plan)\n--autoupdate Automatically update",
+            "--permission-mode <mode> Permission mode (choices: default, plan)\n--other <x> choices: auto",
+            "--permission-mode <mode> Permission mode (choices: default, plan, automatic)",
+            "--permission-mode <mode> Set automatically (default: auto)",
+            "--permission-mode-other <mode> choices: auto",
+            "--other <mode> See --permission-mode (choices: auto)",
+        ] {
+            assert!(
+                validate_cli_help(HarnessKind::ClaudeCode, ExecutionMode::Auto, invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(
+            validate_cli_help(
+                HarnessKind::ClaudeCode,
+                ExecutionMode::Normal,
+                "--permission-mode <mode> choices: plan\n--other default"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_cli_help(
+                HarnessKind::ClaudeCode,
+                ExecutionMode::ReadOnly,
+                "--permission-mode <mode> choices: plan\n--tools-other\n--strict-mcp-config-other"
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn unsupported_modes_fail_explicitly() {
         for mode in [

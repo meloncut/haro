@@ -1,4 +1,4 @@
-use super::{new_id, now, redact, redact_json};
+use super::{MEMORY_MAX_BODY_BYTES, new_id, now, redact, redact_json};
 use crate::Store;
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -33,6 +33,31 @@ pub(crate) fn canonical_dir(path: &Path) -> Result<PathBuf> {
 pub(crate) fn path_key(path: &Path) -> String {
     let s = path.to_string_lossy().into_owned();
     if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
+pub(crate) fn workspace_git_root(cwd: &Path) -> Option<&Path> {
+    cwd.ancestors().find(|p| p.join(".git").exists())
+}
+
+/// Linked worktrees share .git via gitdir + commondir. Submodules and separate
+/// git directories without commondir keep their existing independent identity.
+pub(crate) fn common_repo_root(root: &Path) -> Result<PathBuf> {
+    let marker = root.join(".git");
+    if marker.is_file() {
+        let text = std::fs::read_to_string(&marker)?;
+        if let Some(gitdir) = text.trim().strip_prefix("gitdir:") {
+            let gitdir = root.join(gitdir.trim()).canonicalize()?;
+            let common = gitdir.join("commondir");
+            if common.is_file() {
+                let relative = std::fs::read_to_string(common)?;
+                let common = gitdir.join(relative.trim()).canonicalize()?;
+                if common.file_name().is_some_and(|name| name == ".git") {
+                    return canonical_dir(common.parent().expect(".git has parent"));
+                }
+            }
+        }
+    }
+    Ok(root.to_path_buf())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,19 +163,22 @@ impl Store {
         Ok(r)
     }
     /// Longest component-prefix match; sibling directories never share a project implicitly.
-    /// Git worktrees use their own roots. Users may explicitly attach them to one project.
+    /// Linked Git worktrees resolve to the common repository's project.
     pub fn resolve_context_project(&self, cwd: &Path) -> Result<ProjectScope> {
         let cwd = canonical_dir(cwd)?;
-        let key = path_key(&cwd);
+        let local_root = workspace_git_root(&cwd);
+        let common_root = local_root.map(common_repo_root).transpose()?;
+        let key = if let (Some(local), Some(common)) = (local_root, &common_root) {
+            path_key(&common.join(cwd.strip_prefix(local)?))
+        } else {
+            path_key(&cwd)
+        };
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let repos=tx.prepare("SELECT r.id,r.project_id,r.path,r.rev,p.name,p.rev FROM project_repos r JOIN projects p ON p.id=r.project_id ORDER BY length(r.path) DESC,r.path")?
             .query_map([], |r| Ok((ProjectRepo{id:r.get(0)?,project_id:r.get(1)?,path:r.get(2)?,rev:r.get(3)?},r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // A nested git repository gets its own project unless explicitly bound.
-        let git_root = cwd
-            .ancestors()
-            .find(|p| p.join(".git").exists())
-            .map(path_key);
+        let git_root = common_root.as_deref().map(path_key);
         for (repo, name, rev) in repos {
             if Path::new(&key).starts_with(&repo.path)
                 && git_root
@@ -191,7 +219,7 @@ impl Store {
     }
     pub fn propose_memory(&self, p: &MemoryProposal) -> Result<MemoryItem> {
         ensure!(
-            !p.body.trim().is_empty() && p.body.len() <= 16_384,
+            !p.body.trim().is_empty() && p.body.len() <= MEMORY_MAX_BODY_BYTES,
             "memory body must be 1..16384 bytes"
         );
         ensure!(
@@ -238,6 +266,10 @@ impl Store {
         }
         let id = new_id();
         let body = redact(p.body.trim());
+        ensure!(
+            body.len() <= MEMORY_MAX_BODY_BYTES,
+            "redacted memory body exceeds 16384 UTF-8 bytes; split into smaller memories"
+        );
         let tags = serde_json::to_string(&p.tags.iter().map(|t| redact(t)).collect::<Vec<_>>())?;
         tx.execute("INSERT INTO memory_items(id,project_id,repo_id,kind,body,tags_json,evidence_hash,supersedes_id,status,source_task_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'candidate',?9,?10,?10)",params![id,p.project_id,p.repo_id,p.kind,body,tags,p.evidence_hash,p.supersedes_id,p.source_task_id,now()])?;
         let item = tx.query_row(

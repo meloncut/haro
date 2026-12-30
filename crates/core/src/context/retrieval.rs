@@ -5,7 +5,10 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub const MEMORY_TOKEN_BUDGET: usize = 1200;
+pub const MEMORY_MAX_BODY_BYTES: usize = 16_384;
+// Keep the existing 16KB storage contract. Reserve space for UUID, kind, i64
+// revision and the historical-reference wrapper so every legal item can fit.
+pub const MEMORY_TOKEN_BUDGET: usize = MEMORY_MAX_BODY_BYTES + 256;
 pub const MEMORY_LIMIT: usize = 8;
 pub const MEMORY_THRESHOLD: f64 = 3.0;
 /// Conservative upper bound: every non-ASCII scalar costs up to four UTF-8 bytes;

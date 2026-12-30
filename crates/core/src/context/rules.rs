@@ -31,10 +31,16 @@ fn read_rule(store: &Store, path: &Path, limit: usize, native: bool) -> Result<R
     std::fs::File::open(&canonical)?
         .take((limit + 1) as u64)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= limit,
-        "rule file exceeds {limit} bytes: {path}"
-    );
+    if bytes.len() > limit {
+        return Ok(RuleFile {
+            path,
+            sha256: String::new(),
+            trusted: false,
+            state: "oversized".into(),
+            body: String::new(),
+            native_read: native,
+        });
+    }
     let body = String::from_utf8(bytes)?;
     let sha256 = hash_text(&body);
     let trusted = store.trusted_rule_hash(&path)?.as_deref() == Some(&sha256);
@@ -60,7 +66,16 @@ impl Store {
     ) -> Result<Vec<RuleFile>> {
         let scope = self.resolve_context_project(cwd)?;
         let cwd = canonical_dir(cwd)?;
-        let root = PathBuf::from(&scope.repo.path);
+        // Project identity is shared, but rule discovery is local to this checkout.
+        let bound = PathBuf::from(&scope.repo.path);
+        let root = if let Some(local) = workspace_git_root(&cwd) {
+            let common = path_key(&common_repo_root(local)?);
+            // Preserve explicitly bound subtrees when translating the shared
+            // repository identity back into the current checkout's paths.
+            PathBuf::from(path_key(local)).join(bound.strip_prefix(common)?)
+        } else {
+            bound
+        };
         let mut out = Vec::new();
         let user = data_dir.join("USER_RULES.md");
         if include_user && user.exists() {
@@ -102,6 +117,10 @@ impl Store {
             .iter()
             .find(|r| r.path == path)
             .ok_or_else(|| anyhow::anyhow!("rule not found in this workspace"))?;
+        ensure!(
+            rule.state != "oversized",
+            "rule file is oversized; reduce USER_RULES.md to 2048 bytes or AGENTS.md to 65536 bytes before review"
+        );
         ensure!(
             rule.sha256 == expected_hash,
             "409: rule changed since preview; review again"
@@ -372,9 +391,9 @@ impl Store {
             dynamic.push_str(&block);
             fresh_dynamic.push_str(&block);
         }
-        let rule_decisions=rules.iter().map(|r|json!({"path":r.path,"sha256":r.sha256,"trusted":r.trusted,"reason":if !r.trusted {"needs_trust"}else if r.native_read {"native_read_audited_no_body_injected"}else if resumed && !refresh && previous_manifest.contains_key(&r.path) {"frozen_prefix_reused"}else{"trusted_body_injected"}})).collect::<Vec<_>>();
+        let rule_decisions=rules.iter().map(|r|json!({"path":r.path,"sha256":r.sha256,"trusted":r.trusted,"reason":if r.state == "oversized" {"oversized"}else if !r.trusted {"needs_trust"}else if r.native_read {"native_read_audited_no_body_injected"}else if resumed && !refresh && previous_manifest.contains_key(&r.path) {"frozen_prefix_reused"}else{"trusted_body_injected"}})).collect::<Vec<_>>();
         let decisions = json!({"project_id":scope.project.id,"rules":rule_decisions,"memories":retrieval.decisions,
-            "soft_memory_tokens":retrieval.total_tokens,"checkpoint_tokens":token_bound(&checkpoint),"refresh":refresh,
+            "soft_memory_tokens":retrieval.total_tokens,"soft_memory_budget":MEMORY_TOKEN_BUDGET,"checkpoint_tokens":token_bound(&checkpoint),"refresh":refresh,
             "native_rule_limit":"Trust records authorization only. Native engine file reads are not intercepted.",
             "legacy_memory_fallback":!has_user,"memory_items":retrieval.items});
         let total_tokens = token_bound(if resumed && !refresh {

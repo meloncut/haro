@@ -1140,6 +1140,7 @@
             </div>
             <div id="context-status" role="status" aria-live="polite"></div>
             <div class="context-toolbar"><span id="context-selected-count">已选 0 条</span><button id="context-accept-selected" type="button" class="btn btn-sm" disabled>采纳已选</button><button id="context-reject-selected" type="button" class="btn btn-sm" disabled>丢弃已选</button></div>
+            <p class="context-meta">单条记忆正文最多 16384 UTF-8 字节（16KB）；每轮最多 8 条，总预算 16640 字节，包含来源标记，完整注入、不截断。</p>
             <div id="context-candidates"></div>
             <details><summary>规则原文与信任状态</summary><div id="context-rules"></div></details>
           </section>
@@ -1153,7 +1154,7 @@
             <p class="context-meta">检查点独立注入，不占软记忆配额。执行模式只可在任务停止后修改，未明确设置时保持原引擎行为。</p>
             <div class="context-toolbar"><input id="context-checkpoint-task" aria-label="检查点任务" placeholder="任务完整编号" /><button id="context-load-checkpoint" type="button" class="btn btn-sm">读取任务</button></div>
             <textarea id="context-checkpoint-body" aria-label="检查点 JSON" placeholder="{}"></textarea>
-            <div class="context-toolbar"><button id="context-save-checkpoint" type="button" class="btn btn-sm">保存检查点</button><select id="context-execution-mode" aria-label="执行模式"><option value="">保持原引擎行为</option value="read_only">只读</option><option value="normal">正常审批</option><option value="auto">引擎自动审批</option></select><button id="context-save-mode" type="button" class="btn btn-sm">保存执行模式</button></div>
+            <div class="context-toolbar"><button id="context-save-checkpoint" type="button" class="btn btn-sm">保存检查点</button><select id="context-execution-mode" aria-label="执行模式"><option value="">保持原引擎行为</option><option value="read_only">只读</option><option value="normal">正常审批</option><option value="auto">引擎自动审批</option></select><button id="context-save-mode" type="button" class="btn btn-sm">保存执行模式</button></div>
           </details>
 
           <!-- 下半区：技能管理（待审核 / 已安装 / 已驳回） -->

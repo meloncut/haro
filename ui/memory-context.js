@@ -3,6 +3,7 @@
   const reasons = {
     selected: '本轮注入', below_threshold: '相关度不足', already_injected: '本会话已注入',
     token_budget: '超过记忆预算', item_limit: '达到 8 条上限', needs_trust: '等待信任确认',
+    oversized: '文件超限，Haro 已跳过注入（USER_RULES.md 上限 2048 字节，AGENTS.md 上限 65536 字节；引擎仍可能原生读取）',
     trusted_body_injected: '已信任，正文由 Haro 注入', frozen_prefix_reused: '已信任，沿用冻结前缀', native_read_audited_no_body_injected: '已核验，由引擎原生读取'
   };
   function selection(items) {
@@ -103,10 +104,10 @@
     if (!data.rules.length) list.append(node('p', '当前目录没有规则文件；未创建 USER_RULES.md 时沿用原有长期记忆。'));
     for (const rule of data.rules) {
       const card = node('article', undefined, 'context-card');
-      card.append(node('strong', rule.trusted ? '已信任' : '待确认 · 新文件或内容变化'), node('p', rule.path, 'context-meta'), node('p', rule.sha256, 'context-meta'));
+      card.append(node('strong', rule.state === 'oversized' ? reasons.oversized : rule.trusted ? '已信任' : '待确认 · 新文件或内容变化'), node('p', rule.path, 'context-meta'), node('p', rule.sha256, 'context-meta'));
       // Original text is visible before confirmation; never render it as HTML or Markdown.
       card.append(node('pre', rule.body, 'context-original'));
-      card.append(action(rule.trusted ? '撤销信任' : '信任当前原文', async () => {
+      if (rule.state !== 'oversized') card.append(action(rule.trusted ? '撤销信任' : '信任当前原文', async () => {
         await call(rule.trusted ? '/api/context/revoke' : '/api/context/trust', rule.trusted ? {path:rule.path} : {cwd,path:rule.path,sha256:rule.sha256}); await inspectRules();
       })); list.append(card);
     }
@@ -124,7 +125,7 @@
       card.append(node('strong', '第 ' + row.turn_seq + ' 轮 · ' + new Date(row.created_at).toLocaleString()));
       card.append(node('p', row.session_key + (row.task_id ? ' · ' + row.task_id : ''), 'context-meta'));
       card.append(node('p', '规则哈希：' + row.rules_hash, 'context-meta'));
-      card.append(node('p', '上下文预算计数 ' + row.total_tokens + ' · 软记忆 ' + (row.decisions.soft_memory_tokens || 0) + ' / 1200' + (row.decisions.refresh ? ' · 已重建上下文' : ''), 'context-meta'));
+      card.append(node('p', '上下文预算计数 ' + row.total_tokens + ' · 软记忆 ' + (row.decisions.soft_memory_tokens || 0) + ' / ' + (row.decisions.soft_memory_budget || 1200) + (row.decisions.refresh ? ' · 已重建上下文' : ''), 'context-meta'));
       for (const r of row.rules) card.append(node('p', (reasons[r.reason] || r.reason) + ' · ' + r.path, 'context-meta'));
       for (const m of row.memories) {
         const snapshot = (row.decisions.memory_items || []).find(i => i.id === m.id);
