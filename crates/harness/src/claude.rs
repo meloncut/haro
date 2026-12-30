@@ -401,7 +401,13 @@ impl ClaudeCodeHarness {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--verbose");
-        if req.role == TurnRole::Worker {
+        if let Some(mode) = req.execution_mode {
+            match mode {
+                crate::ExecutionMode::ReadOnly => { cmd.args(["--permission-mode", "plan", "--tools", "Read,Glob,Grep", "--strict-mcp-config"]); }
+                crate::ExecutionMode::Normal => { cmd.args(["--permission-mode", "default"]); }
+                crate::ExecutionMode::Auto => { cmd.args(["--permission-mode", "auto"]); }
+            }
+        } else if req.role == TurnRole::Worker {
             if req.readonly_sandbox {
                 // 白名单物理只读工具 + 严格 MCP 隔离，阻断写入/命令执行/子代理及本机外部写能力 MCP
                 cmd.arg("--permission-mode")
@@ -669,6 +675,10 @@ impl Harness for ClaudeCodeHarness {
         let bin = self
             .binary()
             .ok_or_else(|| anyhow!("本机未找到 Claude Code 可执行文件"))?;
+        if let Some(mode) = req.execution_mode {
+            crate::execution_mode::validate_mode(HarnessKind::ClaudeCode, mode, req.readonly_sandbox)?;
+            crate::execution_mode::verify_cli_mode(&bin, HarnessKind::ClaudeCode, mode).await?;
+        }
 
         let existing_sid = crate::normalize_session_id_for_prefix(
             req.existing_session_id.as_deref(),
@@ -783,6 +793,7 @@ mod tests {
 
     fn sample_req(role: TurnRole) -> TurnRequest {
         TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "Claude Test".into(),
             prompt: "hello".into(),
@@ -819,6 +830,21 @@ mod tests {
         let tools_pos = args.iter().position(|a| a == "--tools").unwrap();
         assert_eq!(args.get(tools_pos + 1).map(String::as_str), Some("Read,Glob,Grep"));
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    #[test]
+    fn explicit_execution_modes_are_applied_on_new_and_resumed_turns() {
+        let harness = ClaudeCodeHarness::new();
+        for sid in [None, Some("session")] {
+            for (mode, native) in [(crate::ExecutionMode::ReadOnly,"plan"),(crate::ExecutionMode::Normal,"default"),(crate::ExecutionMode::Auto,"auto")] {
+                let mut req = sample_req(TurnRole::Worker); req.execution_mode=Some(mode);
+                let cmd=harness.configure_command(Path::new("claude"),&req,sid,"test");
+                let args:Vec<_>=cmd.as_std().get_args().map(|a|a.to_string_lossy().into_owned()).collect();
+                assert!(args.windows(2).any(|a|a==["--permission-mode",native]));
+                assert!(!args.iter().any(|a|a.contains("bypass") || a=="acceptEdits"));
+                if mode==crate::ExecutionMode::ReadOnly {assert!(args.windows(2).any(|a|a==["--tools","Read,Glob,Grep"]));}
+            }
+        }
     }
 
     #[test]

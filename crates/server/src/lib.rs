@@ -21,6 +21,7 @@ use bots::*;
 #[cfg(test)]
 mod overseas_tests;
 mod catalog;
+mod context;
 mod group_chat;
 use anyhow::Result;
 use axum::extract::{Query, State};
@@ -287,6 +288,7 @@ pub fn build_mcp_router(state: AppState) -> Router {
         .route("/api/hub/request-approval", post(hub_request_approval))
         .route("/api/hub/search-history", post(hub_search_history))
         .route("/api/hub/record-lesson", post(hub_record_lesson))
+        .route("/api/hub/propose-memory", post(context::hub_propose))
         .route("/api/hub/list-groups", post(hub_list_groups))
         .route("/api/hub/send-group-message", post(hub_send_group_message))
         .route("/api/hub/send-image", post(hub_send_image))
@@ -297,6 +299,7 @@ pub fn build_mcp_router(state: AppState) -> Router {
 
 pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
     let mut router = Router::new()
+        .merge(context::router(state.clone()))
         .merge(catalog::router(state.clone()))
         .route("/api/state", get(get_state))
         .route("/api/harnesses", get(get_harnesses))
@@ -404,6 +407,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/hub/request-approval", post(hub_request_approval))
         .route("/api/hub/search-history", post(hub_search_history))
         .route("/api/hub/record-lesson", post(hub_record_lesson))
+        .route("/api/hub/propose-memory", post(context::hub_propose))
         .route("/api/hub/list-groups", post(hub_list_groups))
         .route("/api/hub/send-group-message", post(hub_send_group_message))
         .route("/api/hub/send-image", post(hub_send_image))

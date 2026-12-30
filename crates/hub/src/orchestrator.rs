@@ -234,6 +234,7 @@ pub type OwnerTurnLeases = Arc<Mutex<HashMap<String, HashSet<String>>>>;
 /// Single per-turn MCP session lease bound strictly to one `session_key`.
 #[derive(Debug, Clone)]
 pub struct SessionTurnLease {
+    pub memory_task_id: Option<String>,
     pub spawned_tasks: Vec<String>,
     pub group_send_attempted: bool,
     pub wecom_owner_input: Option<String>,
@@ -372,6 +373,7 @@ impl SessionTurnLeaseGuard {
             .entry(session_key.to_string())
             .or_default()
             .push(SessionTurnLease {
+                memory_task_id: None,
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,
@@ -1606,7 +1608,7 @@ impl Orchestrator {
         let engine = self.registry.get(bot.orchestrator_harness)?;
         let eff_perm = self.resolve_session_permission(bot, session, None);
         let (prompt, new_session_prompt, current_mem_hash) =
-            self.build_prompt_pair_opts(bot, session, batch, true, handover_note);
+            self.build_prompt_pair_opts(bot, session, batch, true, handover_note, eff_perm.trust_tier == TrustTier::Owner && session.chat_type == ChatType::Dm);
 
         let in_relay = self.is_in_relay(&session.session_key);
         let is_owner_dm = !in_relay && eff_perm.is_super_admin && session.chat_type == ChatType::Dm;
@@ -1748,7 +1750,8 @@ impl Orchestrator {
         let contact_for_sess = self.store.get_contact(&session.chat_id);
         let (orch_model, orch_effort) = bot.effective_orchestrator_model_and_effort(settings);
         let (hard, idle) = turn_limits(settings, bot.orchestrator_harness, session.chat_type);
-        let req = TurnRequest {
+        let mut req = TurnRequest {
+            execution_mode: None,
             existing_session_id: session.harness_session_id.clone(),
             title: format_session_title(bot, session, contact_for_sess.as_ref(), settings),
             prompt: turn_prompt,
@@ -1783,6 +1786,11 @@ impl Orchestrator {
             idle_timeout_sec: idle,
         };
 
+        let context_key = format!("bot:{}:{}", bot.id, session.session_key);
+        let query = batch.iter().map(|m|m.content.as_str()).collect::<Vec<_>>().join("\n");
+        let context = crate::context::prepare_turn(&self.store, &self.memory, &mut req, &context_key, None, &query,
+            if session.chat_type == ChatType::Dm { eff_perm.trust_tier } else { TrustTier::External }, bot.orchestrator_harness)?;
+        let previous_context_session = req.existing_session_id.clone();
         let res = match engine.run_turn(req, hooks).await {
             Err(err) if err.is::<haro_harness::antigravity::ReplyTimeout>() => {
                 if session.chat_type == ChatType::Group { return Ok(("NO_REPLY".into(), String::new())); }
@@ -1791,6 +1799,7 @@ impl Orchestrator {
             }
             other => other?,
         };
+        crate::context::commit_turn(&self.store, context.as_ref(), previous_context_session.as_deref(), &res.session_id)?;
         let final_sid = res.session_id.trim().to_string();
         if !final_sid.is_empty() {
             let live_binding =
@@ -1839,7 +1848,7 @@ impl Orchestrator {
     }
 
     pub fn build_prompt(&self, bot: &BotProfile, session: &Session, batch: &[Message]) -> (String, String) {
-        let (prompt, _, memory_hash) = self.build_prompt_pair_opts(bot, session, batch, false, None);
+        let (prompt, _, memory_hash) = self.build_prompt_pair_opts(bot, session, batch, false, None, false);
         (prompt, memory_hash)
     }
 
@@ -1849,7 +1858,7 @@ impl Orchestrator {
         session: &Session,
         batch: &[Message],
     ) -> (String, Option<String>, String) {
-        self.build_prompt_pair_opts(bot, session, batch, true, None)
+        self.build_prompt_pair_opts(bot, session, batch, true, None, false)
     }
 
     fn build_prompt_pair_opts(
@@ -1859,6 +1868,7 @@ impl Orchestrator {
         batch: &[Message],
         include_fallback_bootstrap: bool,
         handover_note: Option<&str>,
+        managed_context: bool,
     ) -> (String, Option<String>, String) {
         let settings = self.settings();
         if session.chat_type == ChatType::Group {
@@ -1879,6 +1889,7 @@ impl Orchestrator {
         let session_display =
             resolve_session_display_name(session, contacts.get(&session.chat_id), &settings);
         let (memory, raw_memory_hash) = self.memory.tier_memory_and_hash(eff_tier);
+        let memory = if managed_context { String::new() } else { memory };
         let perm_sig = eff_perm.signature();
         let memory_hash = format!("{raw_memory_hash}:p{perm_sig}");
         let perm_rules_block = format_permission_rules_block(&eff_perm);
@@ -4017,6 +4028,7 @@ impl Orchestrator {
             status_label,
             info,
             detected_images,
+            eff_perm.trust_tier == TrustTier::Owner,
         );
         let (prompt, new_session_prompt, relay_turn_token, _relay_lease) =
             if eff_perm.allow_spawn_task {
@@ -4065,7 +4077,8 @@ impl Orchestrator {
         if eff_perm.allow_spawn_task {
             relay_tags.push("haro-hub-access".into());
         }
-        let req = TurnRequest {
+        let mut req = TurnRequest {
+            execution_mode: None,
             existing_session_id: fresh_session.harness_session_id.clone(),
             title: format_session_title(
                 bot,
@@ -4116,6 +4129,9 @@ impl Orchestrator {
             ..Default::default()
         };
 
+        let context_key = format!("bot:{}:{}", bot.id, fresh_session.session_key);
+        let context = crate::context::prepare_turn(&self.store, &self.memory, &mut req, &context_key, None, &task.title, eff_perm.trust_tier, bot.orchestrator_harness).map_err(|e|e.to_string())?;
+        let previous_context_session = req.existing_session_id.clone();
         let res = match tokio::time::timeout(exec_budget, engine.run_turn(req, relay_hooks)).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => return Err(format!("总管汇报执行异常: {e}")),
@@ -4149,6 +4165,7 @@ impl Orchestrator {
             }
         };
 
+        crate::context::commit_turn(&self.store, context.as_ref(), previous_context_session.as_deref(), &res.session_id).map_err(|e|e.to_string())?;
         if !res.session_id.is_empty()
             && fresh_session.harness_session_id.as_deref() != Some(res.session_id.as_str())
             && let Err(e) = self.store.compare_bot_session_binding_with_mcp(
@@ -4204,12 +4221,14 @@ impl Orchestrator {
         status_label: &str,
         info: &TaskCompletionInfo,
         detected_images: &[DetectedImage],
+        managed_context: bool,
     ) -> (String, Option<String>, String) {
         let settings = self.settings();
         let contacts = self.store.contacts_map();
         let session_display =
             resolve_session_display_name(session, contacts.get(&session.chat_id), &settings);
         let (memory, memory_hash) = self.memory.tier_memory_and_hash(session.trust_tier);
+        let memory = if managed_context { String::new() } else { memory };
 
         let active_brief = self
             .store

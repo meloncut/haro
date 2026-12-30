@@ -2948,6 +2948,9 @@ impl Harness for AntigravityHarness {
     }
 
     async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> Result<TurnResult> {
+        if let Some(mode) = req.execution_mode {
+            crate::execution_mode::validate_mode(HarnessKind::Antigravity, mode, req.readonly_sandbox)?;
+        }
         if req.role == TurnRole::Worker && req.readonly_sandbox {
             bail!("Antigravity 引擎不支持物理只读沙盒，已拒绝执行只读受限后台任务");
         }
@@ -4092,6 +4095,7 @@ mod tests {
         );
 
         let req = TurnRequest {
+            execution_mode: None,
             existing_session_id: Some(format!("agy:{existing_cid}")),
             title: "[哈罗] 私聊 · 主人".into(),
             prompt: "【新消息】（session_key=dm:owner）\n测试防分裂".into(),
@@ -4354,6 +4358,7 @@ mod tests {
         });
 
         let req = TurnRequest {
+            execution_mode: None,
             existing_session_id: Some(format!("agy:{conv_id}")),
             title: "后台任务测试".into(),
             prompt: "执行".into(),
@@ -4796,6 +4801,7 @@ mod tests {
         });
 
         let req = TurnRequest {
+            execution_mode: None,
             existing_session_id: Some(format!("agy:{conv_id}")),
             title: "陈旧缓存防护测试".into(),
             prompt: "执行".into(),
@@ -4867,6 +4873,7 @@ mod tests {
         });
 
         let req = TurnRequest {
+            execution_mode: None,
             existing_session_id: Some(format!("agy:{conv_id}")),
             title: "取消测试".into(),
             prompt: "继续".into(),
@@ -4995,6 +5002,7 @@ mod tests {
         harness.rpc_timeout_override = Some(Duration::from_millis(80));
 
         let req = TurnRequest {
+            execution_mode: None,
             existing_session_id: Some("claude:foreign-session-123".into()),
             title: "超时防双建测试".into(),
             prompt: "你好".into(),
@@ -5527,6 +5535,7 @@ mod tests {
 
         // 场景 1：本地无项目 -> 私聊总管窗口自动创建「哈罗中枢聊天会话」并绑定
         let orch_req = TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "[哈罗] 私聊 · 主人".into(),
             prompt: "你好".into(),
@@ -5569,6 +5578,7 @@ mod tests {
 
         // 场景 3：迁移过来的失效 tasks_project_id -> 自动识别本机不存在，创建「哈罗中枢任务会话」且不报 not_found
         let task_req = TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "[企微任务 #273] 测试".into(),
             prompt: "开始干活".into(),
@@ -5791,6 +5801,7 @@ mod tests {
 
         // 场景 A：已有旧版「企微任务会话」（按目录命中）-> 复用原 UUID、不新建项目、原地改名为「哈罗中枢任务会话」且保留原字段
         let task_req = TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "[企微任务 #278] 改名测试".into(),
             prompt: "执行".into(),
@@ -5826,6 +5837,7 @@ mod tests {
 
         // 场景 B：已有旧版「企微总管会话」（路径未命中、project_id 留空）-> 按旧名兜底复用原 UUID、不新建项目、原地改名为「哈罗中枢聊天会话」
         let orch_req = TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "[哈罗] 私聊 · 主人".into(),
             prompt: "你好".into(),
@@ -5856,6 +5868,7 @@ mod tests {
 
         // 场景 C：用户自定义项目名 -> 复用原 UUID 且绝不改写自定义名称
         let custom_req = TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "自定义项目任务".into(),
             prompt: "执行".into(),

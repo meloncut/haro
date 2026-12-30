@@ -2373,6 +2373,7 @@
             .entry("group:wr_ops_1".into())
             .or_default()
             .push(haro_hub::SessionTurnLease {
+                memory_task_id: None,
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,
@@ -2389,6 +2390,7 @@
             .entry("dm:wo_boss_1".into())
             .or_default()
             .push(haro_hub::SessionTurnLease {
+                memory_task_id: None,
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,

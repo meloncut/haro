@@ -1,0 +1,377 @@
+use crate::*;
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn request(
+    st: &AppState,
+    path: &str,
+    method: &str,
+    value: Value,
+    token: Option<&str>,
+) -> (u16, Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(t) = token {
+        b = b.header("x-haro-token", t);
+    }
+    let r = build_router(st.clone(), None)
+        .oneshot(
+            b.body(if method == "GET" {
+                Body::empty()
+            } else {
+                Body::from(value.to_string())
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    let bytes = to_bytes(r.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+fn setup_task(st: &AppState, root: &std::path::Path, id: &str) {
+    std::fs::create_dir_all(root).unwrap();
+    st.store
+        .create_task(
+            id,
+            "记忆验收任务",
+            "test",
+            "owner_only",
+            haro_core::HarnessKind::Codex,
+            &root.to_string_lossy(),
+            "dm:test",
+            "done",
+            "",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn proposal_review_auth_scope_and_status_are_separate() {
+    let (st, root) = crate::tests::test_app_state();
+    let scope = st.store.resolve_context_project(&root).unwrap();
+    let p = json!({"project_id":scope.project.id,"kind":"fact","body":"SSE uses api_key=abcsecret","tags":["SSE"]});
+    assert_eq!(
+        request(&st, "/api/context/propose", "POST", p.clone(), None)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/propose",
+            "POST",
+            p.clone(),
+            Some("test-codex-token")
+        )
+        .await
+        .0,
+        401
+    );
+    let (_, v) = request(
+        &st,
+        "/api/context/propose",
+        "POST",
+        p.clone(),
+        Some("test-local-token"),
+    )
+    .await;
+    let item = &v["data"]["item"];
+    assert_eq!(item["status"], "candidate");
+    assert!(!item["body"].as_str().unwrap().contains("abcsecret"));
+    let review = json!({"id":item["id"],"expected_rev":1,"accept":true});
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/review",
+            "POST",
+            review.clone(),
+            Some("test-codex-token")
+        )
+        .await
+        .0,
+        401
+    );
+    let (_, accepted) = request(
+        &st,
+        "/api/context/review",
+        "POST",
+        review.clone(),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(accepted["status_code"], 0);
+    let (_, conflict) = request(
+        &st,
+        "/api/context/review",
+        "POST",
+        review,
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(conflict["status_code"], 409);
+    let mut invalid = p;
+    invalid["status"] = json!("active");
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/propose",
+            "POST",
+            invalid,
+            Some("test-local-token")
+        )
+        .await
+        .0,
+        422
+    );
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/ledger",
+            "POST",
+            json!({}),
+            Some("test-local-token")
+        )
+        .await
+        .0,
+        405
+    );
+    assert_eq!(
+        request(&st, "/api/context/ledger", "GET", Value::Null, None)
+            .await
+            .0,
+        401
+    );
+}
+
+#[tokio::test]
+async fn mcp_derives_project_from_task_and_only_creates_candidates() {
+    let (st, root) = crate::tests::test_app_state();
+    setup_task(&st, &root.join("repo"), "task");
+    let p = json!({"session_key":"dm:test","task_id":"task","kind":"pref","body":"Prefer scoped recall","tags":["recall"]});
+    assert_eq!(
+        request(&st, "/api/hub/propose-memory", "POST", p.clone(), None)
+            .await
+            .1["status_code"],
+        403
+    );
+    let (_, v) = request(
+        &st,
+        "/api/hub/propose-memory",
+        "POST",
+        p.clone(),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["data"]["item"]["status"], "candidate");
+    assert_eq!(v["data"]["item"]["source_task_id"], "task");
+    let id = v["data"]["item"]["project_id"].as_str().unwrap();
+    assert_eq!(
+        st.store.task_context("task").unwrap().project_id.as_deref(),
+        Some(id)
+    );
+    let mut invalid = p;
+    invalid["status"] = json!("active");
+    assert_eq!(
+        request(
+            &st,
+            "/api/hub/propose-memory",
+            "POST",
+            invalid,
+            Some("test-local-token")
+        )
+        .await
+        .0,
+        422
+    );
+    assert_eq!(
+        haro_core::mcp_schema::endpoint_for("wecom_propose_memory"),
+        Some("/api/hub/propose-memory")
+    );
+    assert!(haro_core::mcp_schema::endpoint_for("haro_accept_memory").is_none());
+}
+
+#[tokio::test]
+async fn checkpoint_redaction_revision_and_mode_rejection() {
+    let (st, root) = crate::tests::test_app_state();
+    setup_task(&st, &root.join("repo"), "task");
+    let c = json!({"task_id":"task","expected_rev":1,"checkpoint":{"token":"secret-data","note":"Bearer secret-data"}});
+    let (_, v) = request(
+        &st,
+        "/api/context/checkpoint",
+        "POST",
+        c.clone(),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 0);
+    assert!(
+        !st.store
+            .task_context("task")
+            .unwrap()
+            .checkpoint_json
+            .contains("secret-data")
+    );
+    let (_, v) = request(
+        &st,
+        "/api/context/checkpoint",
+        "POST",
+        c,
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 409);
+    let (_, v) = request(
+        &st,
+        "/api/context/execution-mode",
+        "POST",
+        json!({"task_id":"task","expected_rev":2,"mode":"normal"}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 0);
+    assert_eq!(
+        st.store
+            .task_context("task")
+            .unwrap()
+            .execution_mode
+            .as_deref(),
+        Some("normal")
+    );
+    st.store
+        .create_task(
+            "agy",
+            "unsupported mode",
+            "test",
+            "owner_only",
+            haro_core::HarnessKind::Antigravity,
+            &root.to_string_lossy(),
+            "dm:test",
+            "done",
+            "",
+        )
+        .unwrap();
+    let (_, v) = request(
+        &st,
+        "/api/context/execution-mode",
+        "POST",
+        json!({"task_id":"agy","expected_rev":1,"mode":"read_only"}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 400);
+    assert!(v.to_string().contains("unsupported"));
+}
+
+#[tokio::test]
+async fn trust_binds_preview_hash_and_cannot_be_called_with_engine_token() {
+    let (st, root) = crate::tests::test_app_state();
+    std::fs::write(root.join("AGENTS.md"), "first").unwrap();
+    let rules = st
+        .store
+        .inspect_context_rules(&root, &root, haro_core::HarnessKind::ClaudeCode, true)
+        .unwrap();
+    let body = json!({"cwd":root,"path":rules[0].path,"sha256":rules[0].sha256});
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/trust",
+            "POST",
+            body.clone(),
+            Some("test-codex-token")
+        )
+        .await
+        .0,
+        401
+    );
+    std::fs::write(root.join("AGENTS.md"), "changed").unwrap();
+    let (_, v) = request(
+        &st,
+        "/api/context/trust",
+        "POST",
+        body,
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 409);
+    assert!(
+        st.store
+            .trusted_rule_hash(&rules[0].path)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn worker_memory_lease_cannot_cross_tasks_or_borrow_image_only_lease() {
+    let (st, root) = crate::tests::test_app_state();
+    setup_task(&st, &root.join("repo"), "task-a");
+    setup_task(&st, &root.join("other"), "task-b");
+    st.store
+        .ensure_session(
+            "dm:test",
+            haro_core::ChatType::Dm,
+            "test",
+            "owner",
+            haro_core::TrustTier::Owner,
+        )
+        .unwrap();
+    let leases = st.orchestrator.session_turn_leases();
+    leases
+        .lock()
+        .unwrap()
+        .entry("dm:test".into())
+        .or_default()
+        .push(haro_hub::SessionTurnLease {
+            memory_task_id: Some("task-a".into()),
+            spawned_tasks: vec![],
+            group_send_attempted: false,
+            wecom_owner_input: None,
+            token: "worker-fixture-token".into(),
+            allow_owner_tools: false,
+            allow_hub_tools: false,
+            image_only: true,
+            bot_id: None,
+            is_desktop_only: false,
+        });
+    let mut p = json!({"session_key":"dm:test","task_id":"task-b","kind":"fact","body":"scoped fact","turn_token":"worker-fixture-token"});
+    let (_, v) = request(
+        &st,
+        "/api/hub/propose-memory",
+        "POST",
+        p.clone(),
+        Some("test-codex-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 403);
+    p["task_id"] = json!("task-a");
+    let (_, v) = request(
+        &st,
+        "/api/hub/propose-memory",
+        "POST",
+        p.clone(),
+        Some("test-codex-token"),
+    )
+    .await;
+    assert_eq!(v["data"]["item"]["status"], "candidate");
+    leases.lock().unwrap().get_mut("dm:test").unwrap()[0].memory_task_id = None;
+    let (_, v) = request(
+        &st,
+        "/api/hub/propose-memory",
+        "POST",
+        p,
+        Some("test-codex-token"),
+    )
+    .await;
+    assert_eq!(v["status_code"], 403);
+}

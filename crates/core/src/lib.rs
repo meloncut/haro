@@ -10,6 +10,7 @@ pub mod events;
 pub mod identity;
 pub mod mcp_schema;
 pub mod memory;
+pub mod context;
 pub mod model;
 pub mod vault;
 #[cfg(test)]

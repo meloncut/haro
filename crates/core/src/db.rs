@@ -168,6 +168,7 @@ impl Store {
         conn.busy_timeout(Duration::from_millis(5000))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        crate::context::check_schema_version(&conn)?;
 
         let store = Self {
             conn: Mutex::new(conn),
@@ -177,6 +178,7 @@ impl Store {
         store.init_group_chat_schema()?;
         crate::catalog::migrate(&store.conn.lock().unwrap())?;
         store.catalog_backfill()?;
+        crate::context::migrate(&mut store.conn.lock().unwrap())?;
         let _ = store.checkpoint_wal_truncate();
         Ok(store)
     }

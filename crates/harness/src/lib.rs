@@ -2,6 +2,8 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod gatekeeper;
+pub mod execution_mode;
+pub use execution_mode::ExecutionMode;
 
 pub use claude::claude_binary_path;
 pub use codex::codex_binary_path;
@@ -50,6 +52,8 @@ impl DefaultProjectSpec {
 
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
+    /// None preserves the existing caller's engine behavior. Explicit requests never downgrade.
+    pub execution_mode: Option<ExecutionMode>,
     pub existing_session_id: Option<String>,
     pub title: String,
     pub prompt: String,

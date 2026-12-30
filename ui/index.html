@@ -7,6 +7,7 @@
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="epics.css" />
+  <link rel="stylesheet" href="memory-context.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -1124,6 +1125,37 @@
 
           <hr class="mem-divider" />
 
+          <section class="context-panel" aria-label="项目记忆审阅">
+            <h3>待确认记忆</h3>
+            <p class="context-meta">候选经你审阅后才生效，仅在所属项目内按相关度召回。默认全部不选。</p>
+            <div class="context-toolbar">
+              <select id="context-project" aria-label="项目"><option value="">选择项目</option></select>
+              <select id="context-memory-state" aria-label="记忆状态"><option value="candidate">待确认</option><option value="active">已生效</option><option value="rejected">已丢弃</option></select>
+              <button id="context-refresh" type="button" class="btn btn-sm">刷新</button>
+            </div>
+            <div class="context-toolbar">
+              <input id="context-cwd" aria-label="项目目录" placeholder="打开本地项目目录，自动归属" />
+              <button id="context-open" type="button" class="btn btn-sm">打开目录</button>
+              <button id="context-inspect-rules" type="button" class="btn btn-sm">查看目录规则</button>
+            </div>
+            <div id="context-status" role="status" aria-live="polite"></div>
+            <div class="context-toolbar"><span id="context-selected-count">已选 0 条</span><button id="context-accept-selected" type="button" class="btn btn-sm" disabled>采纳已选</button><button id="context-reject-selected" type="button" class="btn btn-sm" disabled>丢弃已选</button></div>
+            <div id="context-candidates"></div>
+            <details><summary>规则原文与信任状态</summary><div id="context-rules"></div></details>
+          </section>
+          <section class="context-panel" aria-label="上下文透视镜">
+            <h3>上下文透视镜</h3>
+            <p class="context-meta">只读展示最近 30 轮已完成的上下文记录：规则版本、注入记忆、分数与排除原因。</p>
+            <div class="context-toolbar"><input id="context-session-filter" aria-label="会话筛选" placeholder="会话标识（可选）" /><input id="context-task-filter" aria-label="任务筛选" placeholder="任务完整编号（可选）" /><button id="context-refresh-ledger" type="button" class="btn btn-sm">查看记录</button></div>
+            <div id="context-ledger"></div>
+          </section>
+          <details class="context-panel"><summary>任务检查点与执行模式</summary>
+            <p class="context-meta">检查点独立注入，不占软记忆配额。执行模式只可在任务停止后修改，未明确设置时保持原引擎行为。</p>
+            <div class="context-toolbar"><input id="context-checkpoint-task" aria-label="检查点任务" placeholder="任务完整编号" /><button id="context-load-checkpoint" type="button" class="btn btn-sm">读取任务</button></div>
+            <textarea id="context-checkpoint-body" aria-label="检查点 JSON" placeholder="{}"></textarea>
+            <div class="context-toolbar"><button id="context-save-checkpoint" type="button" class="btn btn-sm">保存检查点</button><select id="context-execution-mode" aria-label="执行模式"><option value="">保持原引擎行为</option value="read_only">只读</option><option value="normal">正常审批</option><option value="auto">引擎自动审批</option></select><button id="context-save-mode" type="button" class="btn btn-sm">保存执行模式</button></div>
+          </details>
+
           <!-- 下半区：技能管理（待审核 / 已安装 / 已驳回） -->
           <section class="mem-section" aria-label="技能管理">
             <div class="mem-section-head">
@@ -1731,6 +1763,7 @@
     <script src="ui-helpers.js"></script>
   <script src="group-chat.js"></script>
   <script src="epics.js"></script>
+  <script src="memory-context.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -883,7 +883,7 @@ impl WorkerPool {
     }
 
     pub fn build_worker_prompt(&self, task: &Task, current_prompt: &str, is_resume: bool) -> String {
-        self.build_worker_prompt_inner(task, current_prompt, is_resume, None, true, None, None)
+        self.build_worker_prompt_inner(task, current_prompt, is_resume, None, true, None, None, false)
     }
 
     fn worker_permission(&self, task: &Task, cfg: &AppSettings) -> Option<haro_core::EffectivePermission> {
@@ -927,9 +927,11 @@ impl WorkerPool {
         record_hash: bool,
         settings: Option<&AppSettings>,
         worker_image_turn_token: Option<&str>,
+        managed_context: bool,
     ) -> String {
         let tier = tier_for_task_visibility(&task.visibility);
         let (mem_text, mem_hash) = self.memory.tier_memory_and_hash(tier);
+        let mem_text = if managed_context { String::new() } else { mem_text };
 
         let loaded;
         let cfg = match settings {
@@ -1324,6 +1326,14 @@ impl WorkerPool {
                 None
             };
             let worker_img_tok = _worker_image_lease.as_ref().map(|g| g.token.as_str());
+            if tier_for_task_visibility(&task.visibility) == TrustTier::Owner
+                && let Some(token) = worker_img_tok
+                && let Some(leases) = self.session_turn_leases.lock().unwrap().clone()
+                && let Some(items) = leases.lock().unwrap().get_mut(task.created_by_session.trim())
+                && let Some(lease) = items.iter_mut().find(|l|l.token == token)
+            {
+                lease.memory_task_id = Some(task.task_id.clone());
+            }
 
             let grant = self.lock_state().releases.remove(task_id);
             let mut worker_prompt = self.build_worker_prompt_inner(
@@ -1334,6 +1344,7 @@ impl WorkerPool {
                 true,
                 Some(settings),
                 worker_img_tok,
+                tier_for_task_visibility(&task.visibility) == TrustTier::Owner,
             );
 
             if let Some((origin, raw, at)) = grant
@@ -1461,6 +1472,7 @@ impl WorkerPool {
                     false,
                     Some(settings),
                     worker_img_tok,
+                    tier_for_task_visibility(&task.visibility) == TrustTier::Owner,
                 )
             });
             let (worker_model, worker_effort) =
@@ -1469,7 +1481,8 @@ impl WorkerPool {
             let readonly_sandbox = task.readonly_sandbox
                 || (task.worker_engine == HarnessKind::Codex
                     && self.worker_permission(&task, settings).is_some_and(|p| p.readonly_only));
-            let req = TurnRequest {
+            let mut req = TurnRequest {
+                execution_mode: None,
                 existing_session_id: if use_existing_session {
                     task.worker_session_id.clone()
                 } else {
@@ -1494,8 +1507,21 @@ impl WorkerPool {
                 idle_timeout_sec: Some(settings.worker_idle_timeout_sec.max(1800)),
             };
 
+            let context_key = format!("worker:{}", task.task_id);
+            let context = match crate::context::prepare_turn(&self.store, &self.memory, &mut req, &context_key, Some(task_id), &effective_prompt_input, tier_for_task_visibility(&task.visibility), task.worker_engine) {
+                Ok(plan) => plan,
+                Err(err) => { self.mark_failed(task_id, &format!("上下文构建失败: {err}"), total_steps, started_at.elapsed().as_secs_f64()); break; }
+            };
+            match self.store.task_context(task_id).and_then(|c| c.execution_mode.map(|s| s.parse()).transpose()) {
+                Ok(mode) => req.execution_mode = mode,
+                Err(err) => { self.mark_failed(task_id, &format!("执行模式无效: {err}"), total_steps, started_at.elapsed().as_secs_f64()); break; }
+            }
+            let previous_context_session = req.existing_session_id.clone();
             match engine.run_turn(req, hooks).await {
                 Ok(res) => {
+                    if let Err(err) = crate::context::commit_turn(&self.store, context.as_ref(), previous_context_session.as_deref(), &res.session_id) {
+                        self.mark_failed(task_id, &format!("上下文账本写入失败: {err}"), total_steps, started_at.elapsed().as_secs_f64()); break;
+                    }
                     total_steps += res.steps;
                     if self.lock_state().cancelled.contains(task_id) {
                         break;

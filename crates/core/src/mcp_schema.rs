@@ -10,6 +10,17 @@ const SCHEMA_REVISION: &str = "mcp-schema-v4";
 pub fn tools_schema() -> Value {
     json!([
         {
+            "name": "haro_propose_memory",
+            "description": "仅在主人明确要求记录或纠偏时，为当前任务所属项目提交软记忆候选；必须经桌面人工审阅才能生效。不能写 active、全局规则或 USER_RULES。",
+            "inputSchema": {"type":"object","additionalProperties":false,"properties":{
+                "session_key":{"type":"string"},"task_id":{"type":"string"},
+                "kind":{"type":"string","enum":["fact","decision","contract","pref"]},
+                "body":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},
+                "evidence_hash":{"type":"string"},"supersedes_id":{"type":"string"},
+                "turn_token":{"type":"string"},"owner_turn_token":{"type":"string"}
+            },"required":["session_key","task_id","kind","body"]}
+        },
+        {
             "name": "haro_find_epics",
             "description": "仅限主人窗口：检索包含已归档史诗的故事目录",
             "inputSchema": {
@@ -250,6 +261,7 @@ pub fn endpoint_for(tool: &str) -> Option<&'static str> {
         "haro_add_bulletin" => Some("/api/hub/add-bulletin"),
         "haro_request_approval" => Some("/api/hub/request-approval"),
         "haro_search_history" => Some("/api/hub/search-history"),
+        "haro_propose_memory" => Some("/api/hub/propose-memory"),
         "haro_record_lesson" => Some("/api/hub/record-lesson"),
         "haro_list_groups" => Some("/api/hub/list-groups"),
         "haro_send_group_message" => Some("/api/hub/send-group-message"),
@@ -272,6 +284,7 @@ pub fn required_tool_names() -> Vec<&'static str> {
         "haro_add_bulletin",
         "haro_request_approval",
         "haro_search_history",
+        "haro_propose_memory",
         "haro_record_lesson",
         "haro_list_groups",
         "haro_send_group_message",
@@ -500,7 +513,7 @@ mod alias_tests {
     use super::*;
     #[test]
     fn all_fifteen_legacy_aliases_keep_the_same_routes() {
-        let names = required_tool_names();
+        let names: Vec<_> = required_tool_names().into_iter().filter(|name| *name != "haro_propose_memory").collect();
         assert_eq!(names.len(), 15);
         for name in names {
             assert!(name.starts_with("haro_"));

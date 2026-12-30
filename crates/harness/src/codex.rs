@@ -454,7 +454,14 @@ impl CodexHarness {
                     .arg(r#"mcp_servers.haro-hub.default_tools_approval_mode="approve""#);
             }
         }
-        let enforce_readonly = req.role == TurnRole::Orchestrator || req.readonly_sandbox;
+        let enforce_readonly = req.role == TurnRole::Orchestrator || req.readonly_sandbox || req.execution_mode == Some(crate::ExecutionMode::ReadOnly);
+        if let Some(mode) = req.execution_mode {
+            match mode {
+                crate::ExecutionMode::ReadOnly => { cmd.args(["-a", "never"]); }
+                crate::ExecutionMode::Normal => { cmd.args(["-a", "on-request", "-c", r#"sandbox_mode="workspace-write""#]); }
+                crate::ExecutionMode::Auto => { cmd.args(["-a", "on-request", "-c", r#"sandbox_mode="workspace-write""#]); }
+            }
+        }
         if req.workspace_path.is_dir() {
             cmd.current_dir(&req.workspace_path);
         }
@@ -471,7 +478,10 @@ impl CodexHarness {
                 cmd.arg("-s").arg("read-only");
             }
         }
-        if !enforce_readonly {
+        if req.execution_mode == Some(crate::ExecutionMode::Auto) {
+            cmd.args(["--approvals-reviewer", "auto-review"]);
+        }
+        if !enforce_readonly && req.execution_mode.is_none() {
             // exec 和 exec resume 都支持该选项，只影响本次子进程。
             cmd.arg("--dangerously-bypass-approvals-and-sandbox");
         }
@@ -1019,6 +1029,10 @@ impl Harness for CodexHarness {
         let bin = self
             .binary()
             .ok_or_else(|| anyhow!("本机未找到 Codex 可执行文件"))?;
+        if let Some(mode) = req.execution_mode {
+            crate::execution_mode::validate_mode(HarnessKind::Codex, mode, req.readonly_sandbox || req.role == TurnRole::Orchestrator)?;
+            crate::execution_mode::verify_cli_mode(&bin, HarnessKind::Codex, mode).await?;
+        }
 
         let started=Instant::now();
         let existing_sid = self.exec_session(req.existing_session_id.as_deref()).await?;
@@ -1146,6 +1160,7 @@ mod tests {
 
     fn sample_req(role: TurnRole, tags: Vec<String>) -> TurnRequest {
         TurnRequest {
+            execution_mode: None,
             existing_session_id: None,
             title: "Codex MCP Auth Test".into(),
             prompt: "hi".into(),
@@ -1178,6 +1193,28 @@ mod tests {
                     !readonly
                 );
                 assert!(!args.contains(&OsStr::new("workspace-write")));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_execution_modes_map_native_flags_for_new_and_resumed_turns() {
+        let harness = CodexHarness::new();
+        for sid in [None, Some("thread-123")] {
+            for mode in [crate::ExecutionMode::ReadOnly, crate::ExecutionMode::Normal, crate::ExecutionMode::Auto] {
+                let mut req = sample_req(TurnRole::Worker, vec![]);
+                req.execution_mode = Some(mode);
+                let cmd = harness.configure_command(Path::new("codex"), &req, sid, "test", None);
+                let args: Vec<_> = cmd.as_std().get_args().map(|a|a.to_string_lossy().into_owned()).collect();
+                assert!(!args.iter().any(|a|a.contains("dangerously")));
+                if mode == crate::ExecutionMode::ReadOnly {
+                    assert!(args.iter().any(|a|a==r#"sandbox_mode="read-only""#));
+                    assert!(args.windows(2).any(|a|a==["-a","never"]));
+                } else {
+                    assert!(args.iter().any(|a|a==r#"sandbox_mode="workspace-write""#));
+                    assert!(args.windows(2).any(|a|a==["-a","on-request"]));
+                }
+                assert_eq!(args.windows(2).any(|a|a==["--approvals-reviewer","auto-review"]), mode == crate::ExecutionMode::Auto);
             }
         }
     }

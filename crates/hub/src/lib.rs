@@ -2,6 +2,9 @@ pub mod archive_sync;
 pub use archive_sync::ArchiveSyncService;
 pub mod catalog_classifier;
 pub mod evolution;
+mod context;
+#[cfg(test)]
+mod context_tests;
 pub mod maintenance;
 pub use maintenance::SpaceGovernanceService;
 pub mod orchestrator;
