@@ -16,7 +16,26 @@ LEGACY = 'wecom-hub'
 
 def migrate_json(raw, binary):
     config = json.loads(raw or '{}')
-    servers = config.setdefault('mcpServers', {})
+    migrate_server_map(config.setdefault('mcpServers', {}), binary)
+    preserve_disabled_alias(config)
+    # Claude project-scoped registrations can coexist with the global map.
+    # Only migrate maps that already own a hub entry; never register unrelated projects.
+    for project in config.get('projects', {}).values():
+        if isinstance(project, dict):
+            preserve_disabled_alias(project)
+            servers = project.get('mcpServers', {})
+            if PRIMARY in servers or LEGACY in servers:
+                migrate_server_map(servers, binary)
+    return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
+
+
+def preserve_disabled_alias(scope):
+    disabled = scope.get('disabledMcpServers')
+    if isinstance(disabled, list) and LEGACY in disabled and PRIMARY not in disabled:
+        disabled.append(PRIMARY)
+
+
+def migrate_server_map(servers, binary):
     old = servers.pop(LEGACY, {})
     entry = servers.get(PRIMARY, old)
     entry['command'] = str(binary)
@@ -26,7 +45,6 @@ def migrate_json(raw, binary):
     entry.pop('transport', None)
     entry['args'] = []
     servers[PRIMARY] = entry
-    return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
 
 
 def migrate_toml(raw, binary):
