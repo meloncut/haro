@@ -613,6 +613,7 @@ struct TranscriptProgress {
     progress_label: String,
     max_step: i64,
     pending_background_tasks: usize,
+    latest_record_signature: u64,
 }
 
 const TAIL_FINGERPRINT_LEN: usize = 256;
@@ -631,6 +632,7 @@ struct TranscriptTailTracker {
     progress_label: String,
     max_step: i64,
     active_bg_ids: HashSet<String>,
+    latest_record_signature: u64,
 }
 
 impl TranscriptTailTracker {
@@ -647,6 +649,7 @@ impl TranscriptTailTracker {
             progress_label: String::new(),
             max_step: after_step,
             active_bg_ids: HashSet::new(),
+            latest_record_signature: 0,
         }
     }
 
@@ -663,6 +666,7 @@ impl TranscriptTailTracker {
         self.progress_label.clear();
         self.max_step = self.after_step;
         self.active_bg_ids.clear();
+        self.latest_record_signature = 0;
     }
 
     fn snapshot(&self) -> TranscriptProgress {
@@ -672,6 +676,7 @@ impl TranscriptTailTracker {
             progress_label: self.progress_label.clone(),
             max_step: self.max_step,
             pending_background_tasks: self.active_bg_ids.len(),
+            latest_record_signature: self.latest_record_signature,
         }
     }
 
@@ -682,6 +687,12 @@ impl TranscriptTailTracker {
         let si = obj.get("step_index").and_then(Value::as_i64).unwrap_or(-1);
         if si <= self.after_step {
             return;
+        }
+        if si >= self.max_step {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            line.hash(&mut hasher);
+            self.latest_record_signature = hasher.finish();
         }
         self.max_step = self.max_step.max(si);
         let step_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -2441,7 +2452,7 @@ impl AntigravityHarness {
                 if !is_terminal_cascade_status(status) || not_fully_idle || has_active_children {
                     active_in_tree = true;
                 }
-                if !is_self {
+                {
                     let steps = item.get("stepCount").and_then(Value::as_i64).unwrap_or(0);
                     let mtime = item
                         .get("lastModifiedTime")
@@ -2460,28 +2471,6 @@ impl AntigravityHarness {
         (active_in_tree, child_progressed)
     }
 
-    async fn poll_ls_child_progress(
-        &self,
-        conv_id: &str,
-        last_child_sig: &mut String,
-        max_age: Duration,
-        hooks: &TurnHooks,
-    ) -> (bool, bool) {
-        // 返回 (child_progressed, cancelled)
-        match self
-            .get_all_trajectories_cached(max_age, false, hooks)
-            .await
-        {
-            Ok(all) => {
-                let (_active, progressed) =
-                    Self::inspect_child_trajectories(&all, conv_id, last_child_sig);
-                (progressed, false)
-            }
-            Err(CancellableRpcError::Cancelled) => (false, true),
-            Err(CancellableRpcError::Rpc(_)) => (false, false),
-        }
-    }
-
     async fn check_ls_tree_idle(
         &self,
         conv_id: &str,
@@ -2491,10 +2480,11 @@ impl AntigravityHarness {
         force_refresh_trajectories: &mut bool,
         hooks: &TurnHooks,
     ) -> (bool, bool, bool, bool) {
-        // 返回 (is_idle_without_fully_idle_check, child_progressed, root_run_state_idle, cancelled)
+        // 返回 (tree_idle, progress_or_confirmed_heartbeat, root_idle, cancelled).
+        // An unknown state / failed request prevents completion but is NOT a heartbeat.
         // 先走按单会话 ID 的轻量查询；仅当主会话与步骤均显示空闲时才检查子会话树缓存，
         // 若提前返回则保留 *force_refresh_trajectories 直到真正拉取 GetAllCascadeTrajectories 才清零。
-        let (root_idle, single_child_busy) = match self
+        let (root_idle, single_child_busy, root_active) = match self
             .rpc_service_cancellable(
                 "product.v1.ConversationService",
                 "GetConversation",
@@ -2515,14 +2505,20 @@ impl AntigravityHarness {
                         == Some(true)
                     || c.get("notFullyIdle").and_then(Value::as_bool) == Some(true)
                     || c.pointer("/state/notFullyIdle").and_then(Value::as_bool) == Some(true);
-                (idle, busy_hint)
+                let active = c.pointer("/state/runState").and_then(Value::as_str)
+                    .is_some_and(|s| matches!(s, "RUN_STATE_RUNNING" | "RUN_STATE_WORKING"));
+                // notFullyIdle also covers orphan shell commands; it alone is
+                // not proof that the assistant or a child agent is still working.
+                let active_child = c.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
+                    || c.pointer("/state/hasActiveChildren").and_then(Value::as_bool) == Some(true);
+                (idle, busy_hint, active || active_child)
             }
             Err(CancellableRpcError::Cancelled) => return (false, false, false, true),
-            Err(CancellableRpcError::Rpc(_)) => (false, false),
+            Err(CancellableRpcError::Rpc(_)) => (false, false, false),
         };
 
-        if !root_idle || single_child_busy {
-            return (false, false, root_idle, false);
+        if !root_idle || (single_child_busy && root_active) {
+            return (false, root_active, root_idle, false);
         }
 
         let start_offset = after_step.max(0);
@@ -2549,7 +2545,7 @@ impl AntigravityHarness {
                         }
                         let st = step.get("status").and_then(Value::as_str).unwrap_or("");
                         if is_active_step_status(st) {
-                            return (false, false, true, false);
+                            return (false, true, true, false);
                         }
                     }
                 }
@@ -2567,7 +2563,15 @@ impl AntigravityHarness {
                 *force_refresh_trajectories = false;
                 let (active_in_tree, child_progressed) =
                     Self::inspect_child_trajectories(&all, conv_id, last_child_sig);
-                (!active_in_tree, child_progressed, true, false)
+                let active_heartbeat = all.get("trajectorySummaries").and_then(Value::as_object)
+                    .is_some_and(|items| items.iter().any(|(id, item)| {
+                        let in_tree = id == conv_id
+                            || item.pointer("/trajectoryMetadata/parentConversationId").and_then(Value::as_str) == Some(conv_id)
+                            || item.pointer("/trajectoryMetadata/rootConversationId").and_then(Value::as_str) == Some(conv_id);
+                        in_tree && item.get("status").and_then(Value::as_str)
+                            .is_some_and(|s| matches!(s, "CASCADE_RUN_STATUS_RUNNING" | "CASCADE_RUN_STATUS_WORKING"))
+                    }));
+                (!active_in_tree && !single_child_busy, child_progressed || active_heartbeat, true, false)
             }
             Err(CancellableRpcError::Cancelled) => (false, false, true, true),
             Err(CancellableRpcError::Rpc(_)) => (false, false, true, false),
@@ -2615,6 +2619,60 @@ impl AntigravityHarness {
                 }
             }
         }
+    }
+
+    /// A completed assistant can leave a silent shell command behind (for
+    /// example a test process that never exits). At an *idle* timeout only,
+    /// preserve its explicit final reply after verifying no agent is running
+    /// and successfully stopping the orphan. Never applies to a live child,
+    /// an unknown/offline LS, a waiting message, or a hard runtime limit.
+    async fn recover_completed_worker(
+        &self,
+        conv_id: &str,
+        tracker: &mut TranscriptTailTracker,
+        hooks: &TurnHooks,
+    ) -> Option<TurnResult> {
+        let before = tracker.snapshot();
+        let text = before.latest_reply.as_ref().filter(|s| !looks_like_waiting_reply(s))?;
+        let conversation = self.rpc_service_cancellable(
+            "product.v1.ConversationService", "GetConversation",
+            json!({"conversationId":conv_id}), Duration::from_secs(5), hooks,
+        ).await.ok()?;
+        let conversation = conversation.get("conversation").unwrap_or(&conversation);
+        if conversation.pointer("/state/runState").and_then(Value::as_str) != Some("RUN_STATE_IDLE") {
+            return None;
+        }
+        let all = self.get_all_trajectories_cached(Duration::ZERO, true, hooks).await.ok()?;
+        let summaries = all.get("trajectorySummaries")?.as_object()?;
+        let root = summaries.get(conv_id)?;
+        if !matches!(root.get("status").and_then(Value::as_str), Some("CASCADE_RUN_STATUS_IDLE" | "CASCADE_RUN_STATUS_DONE"))
+            || root.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
+            || conversation.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
+            || conversation.pointer("/state/hasActiveChildren").and_then(Value::as_bool) == Some(true)
+        { return None; }
+        for (id, child) in summaries {
+            if id == conv_id { continue; }
+            if child.pointer("/trajectoryMetadata/parentConversationId").and_then(Value::as_str) != Some(conv_id)
+                && child.pointer("/trajectoryMetadata/rootConversationId").and_then(Value::as_str) != Some(conv_id)
+            { continue; }
+            if !child.get("status").and_then(Value::as_str).is_some_and(is_terminal_cascade_status)
+                || child.get("notFullyIdle").and_then(Value::as_bool) == Some(true)
+                || child.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
+            { return None; }
+        }
+        if hooks.is_cancelled.as_ref().is_some_and(|f| f()) { return None; }
+        // Re-read immediately before cleanup: new work invalidates the candidate.
+        let current = self.poll_transcript_progress(tracker, conv_id, true).await;
+        if current.latest_record_signature != before.latest_record_signature { return None; }
+        self.cancel_conversation(conv_id).await.ok()?;
+        let after = self.poll_transcript_progress(tracker, conv_id, true).await;
+        if hooks.is_cancelled.as_ref().is_some_and(|f| f())
+            || after.latest_record_signature != before.latest_record_signature
+            || after.latest_reply.as_ref() != Some(text)
+        { return None; }
+        warn!(steps = after.tool_steps, last_max_step = after.max_step,
+            "已核实助手结束并停止静默残留命令，回收最终回复");
+        Some(TurnResult { session_id: format!("agy:{conv_id}"), reply_text: text.clone(), steps: after.tool_steps.max(1) })
     }
 
     async fn fetch_gatekeeper_models(&self, addr: &str) -> Result<AntigravityGatekeeperModels> {
@@ -2948,6 +3006,7 @@ impl Harness for AntigravityHarness {
     }
 
     async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> Result<TurnResult> {
+        let start = Instant::now();
         if let Some(mode) = req.execution_mode {
             crate::execution_mode::validate_mode(HarnessKind::Antigravity, mode, req.readonly_sandbox)?;
         }
@@ -3059,8 +3118,10 @@ impl Harness for AntigravityHarness {
             });
         }
 
-        let start = Instant::now();
         let mut last_activity = Instant::now();
+        let mut deadline = crate::timeout::TurnDeadline::new(req.hard_timeout_sec, req.idle_timeout_sec, req.role);
+        let mut last_record_signature = 0;
+        let mut last_live_poll: Option<Instant> = None;
         let mut last_max_step = after_step;
         let mut last_steps = 0usize;
         let mut last_progress = String::new();
@@ -3069,19 +3130,9 @@ impl Harness for AntigravityHarness {
         let mut prev_pending_bg = 0usize;
         let mut prev_root_idle = false;
         let mut need_fresh_tree_check = false;
-        let mut poll_count = 0usize;
         let has_ls = self.ls_credentials().is_some();
 
         let limit = loop {
-            poll_count += 1;
-            if expired(start.elapsed(), req.hard_timeout_sec) {
-                break "hard";
-            }
-            // Workers must stop their execution tree before scanning for a last reply.
-            if req.role == TurnRole::Worker && expired(last_activity.elapsed(), req.idle_timeout_sec) {
-                let _ = self.cancel_conversation(&conv_id).await;
-                break "idle";
-            }
             if hooks.is_cancelled.as_ref().is_some_and(|f| f()) {
                 let _ = self.cancel_conversation(&conv_id).await;
                 return Ok(TurnResult {
@@ -3092,19 +3143,21 @@ impl Harness for AntigravityHarness {
             }
 
             let progress = self
-                .poll_transcript_progress(&mut tail_tracker, &conv_id, false)
+                .poll_transcript_progress(&mut tail_tracker, &conv_id,
+                    expired(start.elapsed(), req.hard_timeout_sec) || expired(last_activity.elapsed(), req.idle_timeout_sec))
                 .await;
             let bg_cleared = prev_pending_bg > 0 && progress.pending_background_tasks == 0;
             prev_pending_bg = progress.pending_background_tasks;
-            let advanced = observe_step(
+            let step_advanced = observe_step(
                 progress.max_step, &mut last_max_step, &mut last_activity, Instant::now(),
             );
+            let record_changed = progress.latest_record_signature != 0
+                && progress.latest_record_signature != last_record_signature;
+            last_record_signature = progress.latest_record_signature;
+            let advanced = step_advanced || record_changed;
             if advanced {
+                last_activity = Instant::now();
                 consecutive_no_ls_stable_polls = 0;
-            } else if req.role == TurnRole::Orchestrator
-                && expired(last_activity.elapsed(), req.idle_timeout_sec)
-            {
-                break "idle";
             }
             if advanced || bg_cleared {
                 need_fresh_tree_check = true;
@@ -3160,7 +3213,7 @@ impl Harness for AntigravityHarness {
                         last_activity = Instant::now();
                         consecutive_no_ls_stable_polls = 0;
                     }
-                    if !tree_idle || !root_idle || progress.pending_background_tasks > 0 {
+                    if !tree_idle || !root_idle {
                         consecutive_no_ls_stable_polls = 0;
                     }
                     if tree_idle && root_idle {
@@ -3177,7 +3230,9 @@ impl Harness for AntigravityHarness {
                                 consecutive_no_ls_stable_polls = 0;
                             }
                             LsFullyIdleProbe::Unsupported => {
-                                if progress.pending_background_tasks == 0
+                                if (progress.pending_background_tasks == 0
+                                    || (req.role == TurnRole::Worker && !waiting_phrase
+                                        && consecutive_no_ls_stable_polls >= 1))
                                     && (!waiting_phrase || consecutive_no_ls_stable_polls >= 3)
                                 {
                                     // 若底层不支持 WaitForConversationFullyIdle 且本轮刚命中共享缓存，放行前强制直查一次最新子会话树
@@ -3217,7 +3272,6 @@ impl Harness for AntigravityHarness {
                                         });
                                     }
                                     consecutive_no_ls_stable_polls = 0;
-                                    continue;
                                 }
                                 consecutive_no_ls_stable_polls += 1;
                             }
@@ -3259,15 +3313,24 @@ impl Harness for AntigravityHarness {
                         });
                     }
                 }
-            } else if has_ls && poll_count.is_multiple_of(20) {
-                let (child_progressed, cancelled) = self
-                    .poll_ls_child_progress(
+            } else if has_ls && (last_live_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                || expired(last_activity.elapsed(), req.idle_timeout_sec)
+                || expired(start.elapsed(), req.hard_timeout_sec)) {
+                // Check the root even before any text has been flushed. Repeated
+                // successful RUNNING responses are explicit heartbeats; transport
+                // errors and unknown states never renew the idle budget.
+                let mut force_fresh = true;
+                let (_, child_progressed, _, cancelled) = self
+                    .check_ls_tree_idle(
                         &conv_id,
+                        after_step,
                         &mut last_child_sig,
-                        Duration::from_secs(8),
+                        Duration::ZERO,
+                        &mut force_fresh,
                         &hooks,
                     )
                     .await;
+                last_live_poll = Some(Instant::now());
                 if cancelled {
                     let _ = self.cancel_conversation(&conv_id).await;
                     return Ok(TurnResult {
@@ -3281,26 +3344,24 @@ impl Harness for AntigravityHarness {
                 }
             }
 
+            if let Some(limit) = deadline.expired(start.elapsed(), last_activity.elapsed()) {
+                break limit;
+            }
             tokio::time::sleep(Duration::from_millis(500)).await;
         };
 
-        let final_scan = self
-            .poll_transcript_progress(&mut tail_tracker, &conv_id, true)
-            .await;
-        if let Some(text) = final_scan.latest_reply
-            && !looks_like_waiting_reply(&text)
-            && final_scan.pending_background_tasks == 0
+        // Only cancel after bounded grace polls exhausted the normal completion
+        // checks. Never turn an intermediate reply from an active tree into success.
+        if req.role == TurnRole::Worker && limit == crate::timeout::TimeoutKind::Idle
+            && let Some(result) = self.recover_completed_worker(&conv_id, &mut tail_tracker, &hooks).await
         {
-            return Ok(TurnResult {
-                session_id: format!("agy:{conv_id}"),
-                reply_text: text,
-                steps: final_scan.tool_steps.max(1),
-            });
+            return Ok(result);
         }
         let _ = self.cancel_conversation(&conv_id).await;
-        warn!(limit, elapsed_sec = start.elapsed().as_secs(), idle_sec = last_activity.elapsed().as_secs(),
-            last_max_step, "等待 Antigravity 会话 {conv_id} 响应超时");
-        Err(ReplyTimeout.into())
+        let message = deadline.message(limit, "Antigravity", start.elapsed(), last_activity.elapsed(), last_steps);
+        warn!(?limit, elapsed_sec = start.elapsed().as_secs(), idle_sec = last_activity.elapsed().as_secs(),
+            last_max_step, steps = last_steps, "{message}");
+        Err(anyhow::Error::new(ReplyTimeout).context(message))
     }
 }
 
@@ -3628,6 +3689,7 @@ fn parse_archive_annotation(raw: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    include!("antigravity_timeout_tests.rs");
     use super::*;
     use axum::extract::State;
     use axum::http::StatusCode;

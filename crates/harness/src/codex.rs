@@ -657,8 +657,9 @@ impl CodexHarness {
         let mut last_message = String::new();
         let mut stream_error: Option<String> = None;
         let mut steps = 0usize;
-        let start = if private { started } else { Instant::now() };
+        let start = started;
         let mut last_activity = Instant::now();
+        let mut deadline = crate::timeout::TurnDeadline::new(req.hard_timeout_sec, req.idle_timeout_sec, req.role);
 
         let mut finished = None::<Instant>;
         let mut forced = false;
@@ -692,21 +693,14 @@ impl CodexHarness {
                 break;
             }
             if finished.is_none()
-                && let Some(hard) = req.hard_timeout_sec
-                && start.elapsed() >= Duration::from_secs(hard)
+                && let Some(reason) = deadline.expired(start.elapsed(), last_activity.elapsed())
             {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 stderr_task.abort();
-                bail!("Codex 执行超过总超时上限 ({hard}s)");
-            }
-            if let Some(idle) = req.idle_timeout_sec
-                && last_activity.elapsed() >= Duration::from_secs(idle)
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                stderr_task.abort();
-                bail!("Codex 连续 {idle}s 无新进展，已中止");
+                let message = deadline.message(reason, "Codex", start.elapsed(), last_activity.elapsed(), steps);
+                tracing::warn!(?reason, steps, elapsed_sec = start.elapsed().as_secs(), "{message}");
+                bail!("{message}");
             }
 
             if eof {
@@ -718,8 +712,8 @@ impl CodexHarness {
             }
             match tokio::time::timeout(Duration::from_millis(500), reader.next_line()).await {
                 Ok(Ok(Some(line))) => {
-                    last_activity = Instant::now();
                     if let Ok(ev) = serde_json::from_str::<Value>(&line) {
+                        if crate::timeout::stream_activity(&ev, true) { last_activity = Instant::now(); }
                         if let Some(tid) = ev
                             .get("thread_id")
                             .or_else(|| ev.get("session_id"))
@@ -773,6 +767,22 @@ impl CodexHarness {
                                 _ => {}
                             }
                         }
+                        if !private {
+                            match ev_type {
+                                "turn.failed" | "error" => failed = true,
+                                "turn.completed" if !failed && !last_message.is_empty()
+                                    && ev["error"].is_null()
+                                    && ev["status"].as_str().is_none_or(|s| matches!(s, "completed" | "success")) => {
+                                    finished.get_or_insert_with(Instant::now);
+                                }
+                                "turn.completed" => failed = true,
+                                "item.started" | "turn.started" => {
+                                    if finished.is_some() { failed = true; }
+                                    last_message.clear();
+                                }
+                                _ => {}
+                            }
+                        }
                         if ev_type == "error" {
                             if let Some(msg) = ev
                                 .get("message")
@@ -814,14 +824,13 @@ impl CodexHarness {
                         }
                     }
                 }
-                Ok(Ok(None)) if private => eof = true,
-                Ok(Err(e)) if private => {
+                Ok(Ok(None)) => eof = true,
+                Ok(Err(e)) => {
                     let _ = child.kill().await;
+                    let _ = child.wait().await;
                     stderr_task.abort();
                     return Err(e.into());
                 }
-                Ok(Ok(None)) => break,
-                Ok(Err(_)) => break,
                 Err(_) => continue,
             }
         }
@@ -846,7 +855,11 @@ impl CodexHarness {
         let exit_code = wait_status.as_ref().ok().and_then(|s| s.code());
         let combined_err = combine_error_detail(stream_error.as_deref(), &stderr_tail);
 
-        if exit_failed || (stream_error.is_some() && last_message.is_empty()) {
+        if !private && failed && finished.is_some() {
+            bail!("Codex 完成信号后收到执行错误，结果未确认成功：{}", clip_error_detail(&combined_err, 300));
+        }
+
+        if (exit_failed && !forced) || (stream_error.is_some() && last_message.is_empty()) {
             if let Some(sid) = existing_sid
                 && steps == 0
                 && last_message.is_empty()
@@ -1158,6 +1171,38 @@ fn is_codex_missing_session_error(detail: &str, existing_sid: &str) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[tokio::test]
+    async fn timeout_stream_enforces_silence_noise_and_hard_deadlines() {
+        async fn check(scenario: &str, expected: &str) {
+            let mut harness = CodexHarness::new();
+            harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+            let mut req = sample_req(TurnRole::Worker, vec![]);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = if scenario == "fixture-hard" { Some(1) } else { None };
+            req.idle_timeout_sec = Some(1);
+            let result = tokio::time::timeout(Duration::from_secs(16), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected), "{scenario}: {error}");
+        }
+        tokio::join!(check("fixture-silent", "静默超时"), check("fixture-noise", "静默超时"), check("fixture-hard", "最大运行上限"));
+    }
+
+    #[tokio::test]
+    async fn timeout_stream_recovers_boundary_result_and_completed_lingering_process() {
+        let mut harness = CodexHarness::new();
+        harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat"] {
+            let mut req = sample_req(TurnRole::Worker, vec![]);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = Some(if scenario == "fixture-grace" { 1 } else { 15 });
+            req.idle_timeout_sec = Some(1);
+            let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            assert_eq!(result.unwrap().reply_text, "fixture complete", "{scenario}");
+        }
+    }
 
     fn sample_req(role: TurnRole, tags: Vec<String>) -> TurnRequest {
         TurnRequest {

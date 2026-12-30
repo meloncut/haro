@@ -1,6 +1,48 @@
     use super::*;
 
     #[test]
+    fn worker_timeouts_legacy_defaults_preserve_other_settings() {
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        raw["bot_name"] = serde_json::json!("legacy bot");
+        raw.as_object_mut().unwrap().remove("worker_hard_timeout_sec");
+        raw.as_object_mut().unwrap().remove("worker_idle_timeout_sec");
+        let settings: AppSettings = serde_json::from_value(raw).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["bot_name"], "legacy bot");
+        assert_eq!(saved["worker_hard_timeout_sec"], 86400);
+        assert_eq!(saved["worker_idle_timeout_sec"], 1800);
+        assert_eq!(saved["orchestrator_timeout_sec"], 90);
+    }
+
+    #[test]
+    fn worker_timeouts_toml_overrides_are_scoped_to_store_and_worker() {
+        let root = std::env::temp_dir().join(format!("haro-timeouts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::Store::open(&root.join("state.db")).unwrap();
+        let saved = AppSettings { orchestrator_timeout_sec: 42, worker_idle_timeout_sec: 2400, ..Default::default() };
+        store.save_settings(&saved).unwrap();
+        std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 21600\nidle_timeout_sec = 3000\n").unwrap();
+        let settings = serde_json::to_value(store.load_settings()).unwrap();
+        assert_eq!(settings["worker_hard_timeout_sec"], 21600);
+        assert_eq!(settings["worker_idle_timeout_sec"], 3000);
+        assert_eq!(settings["orchestrator_timeout_sec"], 42);
+        // Invalid input must fall back atomically, never disable timeouts or reset unrelated settings.
+        for bad in ["[worker]\nidle_timeout_sec = 0\n", "[worker]\nidle_timeout_sec = -1\n", "[worker]\nhard_timeout_sec = 20000\nidle_timeout_secs = 10\n", "[worker"] {
+            std::fs::write(root.join("config.toml"), bad).unwrap();
+            let settings = serde_json::to_value(store.load_settings()).unwrap();
+            assert_eq!(settings["worker_hard_timeout_sec"], 86400);
+            assert_eq!(settings["worker_idle_timeout_sec"], 2400);
+            assert_eq!(settings["orchestrator_timeout_sec"], 42);
+        }
+        std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 0\n").unwrap();
+        assert_eq!(store.load_settings().worker_timeout_budget(), (None, 2400));
+        std::fs::remove_file(root.join("config.toml")).unwrap();
+        assert_eq!(store.load_settings().worker_idle_timeout_sec, 2400);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn deserializes_legacy_app_settings_with_relay_defaults() {
         let mut base = AppSettings {
             bot_name: "哈罗".into(),

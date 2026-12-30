@@ -581,6 +581,9 @@ pub struct AppSettings {
     pub orchestrator_timeout_sec: u64,
     #[serde(default)]
     pub codex_dm_timeout_sec: Option<u64>,
+    #[serde(default = "default_worker_hard_timeout_sec")]
+    pub worker_hard_timeout_sec: u64,
+    #[serde(default = "default_worker_idle_timeout_sec")]
     pub worker_idle_timeout_sec: u64,
     #[serde(default = "default_auto_reflect_tasks")]
     pub auto_reflect_tasks: bool,
@@ -631,6 +634,22 @@ fn default_max_concurrent_workers() -> usize {
     4
 }
 
+fn default_worker_hard_timeout_sec() -> u64 { 86_400 }
+fn default_worker_idle_timeout_sec() -> u64 { 1_800 }
+
+#[derive(Default, Deserialize)]
+struct TimeoutFile {
+    #[serde(default)]
+    worker: WorkerTimeoutOverrides,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerTimeoutOverrides {
+    hard_timeout_sec: Option<u64>,
+    idle_timeout_sec: Option<std::num::NonZeroU64>,
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         let home = crate::vault::host_home_dir_string();
@@ -665,7 +684,8 @@ impl Default for AppSettings {
             debounce_window_ms: 1500,
             orchestrator_timeout_sec: 90,
             codex_dm_timeout_sec: None,
-            worker_idle_timeout_sec: 1800,
+            worker_hard_timeout_sec: default_worker_hard_timeout_sec(),
+            worker_idle_timeout_sec: default_worker_idle_timeout_sec(),
             auto_reflect_tasks: true,
             relay_task_result_via_orchestrator: true,
             orchestrator_relay_timeout_sec: 40,
@@ -681,6 +701,37 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Zero disables only the hard cap; idle protection always remains enabled.
+    pub fn worker_timeout_budget(&self) -> (Option<u64>, u64) {
+        (
+            (self.worker_hard_timeout_sec != 0).then_some(self.worker_hard_timeout_sec),
+            if self.worker_idle_timeout_sec == 0 { default_worker_idle_timeout_sec() } else { self.worker_idle_timeout_sec },
+        )
+    }
+
+    /// Optional worker-only overlay next to this Store's database. Never reads
+    /// the Codex config.toml or changes the persisted settings / foreground budget.
+    pub(crate) fn apply_worker_timeout_file(&mut self, path: &std::path::Path) {
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                tracing::warn!("无法读取 Haro config.toml，保留已保存的后台超时参数");
+                return;
+            }
+        };
+        match toml::from_str::<TimeoutFile>(&content) {
+            Ok(overrides) => {
+                if let Some(value) = overrides.worker.hard_timeout_sec { self.worker_hard_timeout_sec = value; }
+                if let Some(value) = overrides.worker.idle_timeout_sec { self.worker_idle_timeout_sec = value.get(); }
+            }
+            Err(_) => {
+                // Parser errors may include the user's raw configuration: do not log them.
+                tracing::warn!("Haro config.toml 的后台超时配置无效，保留已保存参数；[worker] 的 hard_timeout_sec 须非负，idle_timeout_sec 须为正整数");
+            }
+        }
+    }
+
     pub fn dm_codex_budget(&self) -> u64 {
         self.codex_dm_timeout_sec
             .unwrap_or(match self.orchestrator_timeout_sec {

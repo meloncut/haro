@@ -1481,6 +1481,7 @@ impl WorkerPool {
             let readonly_sandbox = task.readonly_sandbox
                 || (task.worker_engine == HarnessKind::Codex
                     && self.worker_permission(&task, settings).is_some_and(|p| p.readonly_only));
+            let (worker_hard, worker_idle) = settings.worker_timeout_budget();
             let mut req = TurnRequest {
                 execution_mode: None,
                 existing_session_id: if use_existing_session {
@@ -1502,9 +1503,9 @@ impl WorkerPool {
                 tags: vec!["haro-worker".into(), task.task_id.clone()],
                 readonly_sandbox,
                 turn_token: None,
-                // 后台干活取消硬超时，完全交给 Harness 自身管理，只保留无进展防卡死超时
-                hard_timeout_sec: None,
-                idle_timeout_sec: Some(settings.worker_idle_timeout_sec.max(1800)),
+                // 后台预算与前台总管隔离；真实进展续期静默计时，总上限始终生效。
+                hard_timeout_sec: worker_hard.map(|seconds| seconds.saturating_sub(started_at.elapsed().as_secs())),
+                idle_timeout_sec: Some(worker_idle),
             };
 
             let context_key = format!("worker:{}", task.task_id);

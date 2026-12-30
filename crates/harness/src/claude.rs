@@ -475,6 +475,7 @@ impl ClaudeCodeHarness {
         existing_sid: Option<&str>,
         prompt_text: &str,
         hooks: &TurnHooks,
+        started: Instant,
     ) -> Result<ClaudeAttemptOutcome> {
         let mut cmd = self.configure_command(bin, req, existing_sid, prompt_text);
 
@@ -488,8 +489,12 @@ impl ClaudeCodeHarness {
         let mut stream_error: Option<String> = None;
         let mut result_is_error = false;
         let mut steps = 0usize;
-        let start = Instant::now();
+        let start = started;
         let mut last_activity = Instant::now();
+        let mut deadline = crate::timeout::TurnDeadline::new(req.hard_timeout_sec, req.idle_timeout_sec, req.role);
+        let mut finished: Option<Instant> = None;
+        let mut forced = false;
+        let mut eof = false;
 
         loop {
             if hooks.is_cancelled.as_ref().is_some_and(|f| f()) {
@@ -502,27 +507,34 @@ impl ClaudeCodeHarness {
                     steps,
                 }));
             }
-            if let Some(hard) = req.hard_timeout_sec
-                && start.elapsed() >= Duration::from_secs(hard)
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                stderr_task.abort();
-                bail!("Claude Code 执行超过总超时上限 ({hard}s)");
+            if finished.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+                if child.try_wait()?.is_none() {
+                    child.kill().await?;
+                    let _ = child.wait().await;
+                    forced = true;
+                }
+                break;
             }
-            if let Some(idle) = req.idle_timeout_sec
-                && last_activity.elapsed() >= Duration::from_secs(idle)
+            if finished.is_none()
+                && let Some(reason) = deadline.expired(start.elapsed(), last_activity.elapsed())
             {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 stderr_task.abort();
-                bail!("Claude Code 连续 {idle}s 无新进展，已中止");
+                let message = deadline.message(reason, "Claude Code", start.elapsed(), last_activity.elapsed(), steps);
+                tracing::warn!(?reason, steps, elapsed_sec = start.elapsed().as_secs(), "{message}");
+                bail!("{message}");
             }
 
+            if eof {
+                if child.try_wait()?.is_some() { break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             match tokio::time::timeout(Duration::from_millis(500), reader.next_line()).await {
                 Ok(Ok(Some(line))) => {
-                    last_activity = Instant::now();
                     if let Ok(ev) = serde_json::from_str::<Value>(&line) {
+                        if crate::timeout::stream_activity(&ev, false) { last_activity = Instant::now(); }
                         if let Some(sid) = ev.get("session_id").and_then(Value::as_str)
                             && session_id.is_empty()
                             && !sid.is_empty()
@@ -540,6 +552,7 @@ impl ClaudeCodeHarness {
                                 }
                             }
                             "error" => {
+                                result_is_error = true;
                                 if let Some(msg) = ev
                                     .pointer("/error/message")
                                     .or_else(|| ev.get("message"))
@@ -551,6 +564,7 @@ impl ClaudeCodeHarness {
                                 }
                             }
                             "result" => {
+                                finished.get_or_insert_with(Instant::now);
                                 let is_err = ev
                                     .get("is_error")
                                     .and_then(Value::as_bool)
@@ -587,23 +601,30 @@ impl ClaudeCodeHarness {
                         }
                     }
                 }
-                Ok(Ok(None)) => break,
-                Ok(Err(_)) => break,
+                Ok(Ok(None)) => eof = true,
+                Ok(Err(err)) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    stderr_task.abort();
+                    return Err(err.into());
+                }
                 Err(_) => continue,
             }
         }
 
         let wait_status = child.wait().await;
-        let stderr_tail = tokio::time::timeout(Duration::from_millis(300), stderr_task)
+        let mut stderr_task = stderr_task;
+        let stderr_tail = tokio::time::timeout(Duration::from_millis(300), &mut stderr_task)
             .await
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or_default();
+        stderr_task.abort();
         let exit_failed = wait_status.as_ref().is_ok_and(|s| !s.success());
         let exit_code = wait_status.as_ref().ok().and_then(|s| s.code());
         let combined_err = combine_claude_error(stream_error.as_deref(), &stderr_tail);
 
-        if exit_failed || result_is_error || (stream_error.is_some() && final_text.is_empty()) {
+        if (exit_failed && !forced) || result_is_error || (stream_error.is_some() && final_text.is_empty()) {
             if let Some(sid) = existing_sid
                 && steps == 0
                 && (final_text.is_empty() || result_is_error)
@@ -673,6 +694,7 @@ impl Harness for ClaudeCodeHarness {
     }
 
     async fn run_turn(&self, req: TurnRequest, hooks: TurnHooks) -> Result<TurnResult> {
+        let started = Instant::now();
         let bin = self
             .binary()
             .ok_or_else(|| anyhow!("本机未找到 Claude Code 可执行文件"))?;
@@ -693,7 +715,7 @@ impl Harness for ClaudeCodeHarness {
         };
 
         match self
-            .run_turn_once(&bin, &req, existing_sid.as_deref(), prompt_text, &hooks)
+            .run_turn_once(&bin, &req, existing_sid.as_deref(), prompt_text, &hooks, started)
             .await?
         {
             ClaudeAttemptOutcome::Completed(res) => Ok(res),
@@ -720,6 +742,7 @@ impl Harness for ClaudeCodeHarness {
                         None,
                         req.effective_new_session_prompt(),
                         &hooks,
+                        started,
                     )
                     .await?
                 {
@@ -791,6 +814,38 @@ fn is_claude_missing_session_error(detail: &str, existing_sid: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn timeout_stream_enforces_silence_noise_and_hard_deadlines() {
+        async fn check(scenario: &str, expected: &str) {
+            let mut harness = ClaudeCodeHarness::new();
+            harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+            let mut req = sample_req(TurnRole::Worker);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = if scenario == "fixture-hard" { Some(1) } else { None };
+            req.idle_timeout_sec = Some(1);
+            let result = tokio::time::timeout(Duration::from_secs(16), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected), "{scenario}: {error}");
+        }
+        tokio::join!(check("fixture-silent", "静默超时"), check("fixture-noise", "静默超时"), check("fixture-hard", "最大运行上限"));
+    }
+
+    #[tokio::test]
+    async fn timeout_stream_recovers_boundary_result_and_completed_lingering_process() {
+        let mut harness = ClaudeCodeHarness::new();
+        harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat"] {
+            let mut req = sample_req(TurnRole::Worker);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = Some(if scenario == "fixture-grace" { 1 } else { 15 });
+            req.idle_timeout_sec = Some(1);
+            let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            assert_eq!(result.unwrap().reply_text, "fixture complete", "{scenario}");
+        }
+    }
 
     fn sample_req(role: TurnRole) -> TurnRequest {
         TurnRequest {

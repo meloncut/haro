@@ -880,6 +880,10 @@ impl Store {
                 settings.bots[0].id = "bot-wecom-main".into();
             }
         }
+        drop(conn);
+        if let Some(parent) = self.db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            settings.apply_worker_timeout_file(&parent.join("config.toml"));
+        }
         settings
     }
 

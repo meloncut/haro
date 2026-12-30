@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 pub mod gatekeeper;
 pub mod execution_mode;
+mod timeout;
 pub use execution_mode::ExecutionMode;
 
 pub use claude::claude_binary_path;
@@ -71,7 +72,7 @@ pub struct TurnRequest {
     pub readonly_sandbox: bool,
     /// 可选：当前回合绑定到该窗口的临时会话核验凭证（供 Codex 等进程隔离环境变量透传，不暴露于命令行参数）。
     pub turn_token: Option<String>,
-    /// 硬总超时（总管按引擎和配置设置，后台干活子会话填 None，完全交给 Harness 自身管理生命周期）。
+    /// 硬总超时（总管、后台各自配置；进展和心跳不会延长此上限）。
     pub hard_timeout_sec: Option<u64>,
     /// 无进展防卡死超时（只要还在产出新步骤就会自动清零重算）。
     pub idle_timeout_sec: Option<u64>,
