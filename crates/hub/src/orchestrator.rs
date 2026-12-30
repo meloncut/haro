@@ -1623,6 +1623,17 @@ impl Orchestrator {
                 Some(&bot.id),
                 is_desktop_only_turn,
             );
+            if let [m] = batch
+                && m.direction == "in" && m.chat_type == ChatType::Dm && m.session_key == session.session_key
+                && verify_session_turn_lease(&self.session_turn_leases, &session.session_key, Some(&guard.token), true, false)
+            {
+                let key = format!("bot:{}:{}", bot.id, session.session_key);
+                match self.store.review_offered_memory_reply(&key, &m.content) {
+                    Ok(Some(answer)) => return Ok((answer, session.harness_session_id.clone().unwrap_or_default())),
+                    Err(e) => return Ok((format!("这条建议已经变化，请刷新后重新确认：{e}"), session.harness_session_id.clone().unwrap_or_default())),
+                    Ok(None) => {}
+                }
+            }
             if !is_desktop_only_turn
                 && let [m] = batch
                 && m.channel == "wecom" && m.direction == "in" && m.bot_id == bot.id
@@ -1844,7 +1855,11 @@ impl Orchestrator {
                 &current_mem_hash,
             );
         }
-        Ok((res.reply_text, final_sid))
+        let mut reply = res.reply_text;
+        if is_owner_dm && let Some(plan) = context.as_ref() {
+            reply.push_str(&self.store.offer_context_memories(&context_key, plan.project_id.as_deref(), None)?);
+        }
+        Ok((reply, final_sid))
     }
 
     pub fn build_prompt(&self, bot: &BotProfile, session: &Session, batch: &[Message]) -> (String, String) {
@@ -4210,7 +4225,11 @@ impl Orchestrator {
             return Err("总管返回 NO_REPLY 且未发送图片".to_string());
         }
 
-        Ok(RelayDelivery::Text(trimmed.to_string()))
+        let mut reply = trimmed.to_string();
+        if fresh_session.chat_type == ChatType::Dm && eff_perm.trust_tier == TrustTier::Owner {
+            reply.push_str(&self.store.offer_context_memories(&context_key, None, Some(&task.task_id)).map_err(|e|e.to_string())?);
+        }
+        Ok(RelayDelivery::Text(reply))
     }
 
     fn build_relay_prompt_pair(
@@ -4308,6 +4327,9 @@ impl Orchestrator {
 
         let clipped_summary = clip_chars(task.result_summary.trim(), 2400);
         let task_short_ref = task.short_ref();
+        let pending_memory_notice = if session.chat_type == ChatType::Dm && session.trust_tier == TrustTier::Owner {
+            self.store.pending_memory_notice(None, Some(&task.task_id)).unwrap_or_default()
+        } else { String::new() };
         let core_relay_block = format!(
             "【系统内部回调：后台任务结单待你汇总汇报】\n\
              （注意：这不是用户新发的消息，而是后台子会话刚刚结单的内部摘要，请你结合最新聊天上下文和并发活跃任务情况，统一由你组织后回复给用户。）\n\n\
@@ -4321,7 +4343,7 @@ impl Orchestrator {
              - 后台子会话原始结论：\n{clipped_summary}\n\n\
              【当前仍在推进的并发任务】\n{}\n\n\
              【本窗口近期最新对话】\n{}\n\n\
-             【代汇报要求（必须严格遵守）】\n\
+             {pending_memory_notice}\n【代汇报要求（必须严格遵守）】\n\
              1. {privacy_rule}\n\
              2. 自动对照「本窗口近期最新对话」和「当前仍在推进的并发任务」：过滤删掉过时反问、冗余实现过程或已被新任务覆盖的提问；提及任务时优先用短号 {task_short_ref}，严禁在对外正文中出现 `wo7Vv_...`、`dm:`、`group:`、`agy:` 或 `T-2026...`。\n\
              {image_tool_rule}\

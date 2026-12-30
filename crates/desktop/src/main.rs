@@ -156,6 +156,13 @@ fn open_external_url(window: tauri::Window, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn choose_project_folder(window: tauri::Window) -> Result<Option<String>, String> {
+    let url = window.get_webview_window("main").ok_or("窗口不可用")?.url().map_err(|e|e.to_string())?;
+    if !is_trusted_desktop_window_url(&url) { return Err("仅限主人桌面窗口".into()); }
+    Ok(rfd::AsyncFileDialog::new().set_title("添加项目文件夹").pick_folder().await.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
 fn api_access_token(
     state: tauri::State<'_, AppState>,
     window: tauri::Window,
@@ -493,7 +500,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             api_base_url,
             api_access_token,
-            open_external_url
+            open_external_url,
+            choose_project_folder
         ])
         .setup(move |app| {
             // 在取得有效的 AppHandle 之后再拉起后台服务线程，确保异常退出时必能关闭桌面外壳

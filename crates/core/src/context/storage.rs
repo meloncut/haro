@@ -198,21 +198,31 @@ impl Store {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Workspace".into());
-        let project = Project {
+        let theme_candidates = tx.prepare("SELECT DISTINCT p.id,p.name,p.rev,h.name,t.workspace_path FROM context_theme_projects l JOIN projects p ON p.id=l.project_id JOIN themes h ON h.theme_id=l.theme_id LEFT JOIN epics e ON e.theme_id=h.theme_id LEFT JOIN tasks t ON t.epic_id=e.epic_id AND t.visibility='owner_only' WHERE h.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_repos r WHERE r.project_id=p.id)")?
+            .query_map([], |r| Ok((Project{id:r.get(0)?,name:r.get(1)?,rev:r.get(2)?}, r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut reusable = std::collections::BTreeMap::new();
+        for (p, theme, workspace) in theme_candidates {
+            let task_root_matches = workspace.and_then(|w| canonical_dir(Path::new(&w)).ok())
+                .and_then(|w| workspace_git_root(&w).and_then(|r| common_repo_root(r).ok()))
+                .is_some_and(|r| path_key(&r) == root);
+            if super::routing::mentions(&theme, &name) || task_root_matches { reusable.insert(p.id.clone(), p); }
+        }
+        let reuse = reusable.len() == 1;
+        let project = if reuse { reusable.into_values().next().unwrap() } else { Project {
             id: new_id(),
             name: redact(&name),
             rev: 1,
-        };
+        }};
         let repo = ProjectRepo {
             id: new_id(),
             project_id: project.id.clone(),
             path: root,
             rev: 1,
         };
-        tx.execute(
+        if !reuse { tx.execute(
             "INSERT INTO projects(id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)",
             params![project.id, project.name, now()],
-        )?;
+        )?; }
         tx.execute("INSERT INTO project_repos(id,project_id,path,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)",params![repo.id,repo.project_id,repo.path,now()])?;
         tx.commit()?;
         Ok(ProjectScope { project, repo })
@@ -287,7 +297,7 @@ impl Store {
     ) -> Result<Vec<MemoryItem>> {
         Ok(self.conn.lock().unwrap().prepare(&format!("SELECT {MEMORY_COLUMNS} FROM memory_items m WHERE m.project_id=?1 AND (?2 IS NULL OR m.status=?2) ORDER BY m.created_at DESC,m.id"))?.query_map(params![project_id,status],memory_row)?.collect::<rusqlite::Result<_>>()?)
     }
-    /// Only the authenticated human review route calls this method, never an MCP tool.
+    /// Shared CAS path for desktop review and owner-confirmed conversation review.
     pub fn review_context_memory(
         &self,
         id: &str,

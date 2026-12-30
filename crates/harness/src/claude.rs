@@ -394,6 +394,7 @@ impl ClaudeCodeHarness {
             .env_remove("HARO_HUB_MCP_SOCK")
             .env_remove("HARO_HUB_TURN_TOKEN")
             .current_dir(&req.workspace_path);
+        if req.role == TurnRole::Orchestrator && req.tags.iter().any(|tag| tag == "haro-owner-access") { cmd.env("HARO_HUB_OWNER_TOOLS", "1"); }
         let ssh_env = haro_core::resolve_active_ssh_env();
         haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         cmd.arg("-p")

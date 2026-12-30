@@ -3,8 +3,242 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
+use haro_core::TrustTier;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+#[tokio::test]
+async fn desktop_user_rules_and_memory_crud_reject_engine_credentials() {
+    let (st, root) = crate::tests::test_app_state();
+    let p = st.store.resolve_context_project(&root).unwrap();
+    for (path, body) in [
+        (
+            "/api/context/user-rules",
+            json!({"body":"先说结论","expected_hash":haro_core::context::hash_text("")}),
+        ),
+        (
+            "/api/context/memories",
+            json!({"project_id":p.project.id,"body":"manual"}),
+        ),
+        (
+            "/api/context/memories/edit",
+            json!({"id":"x","expected_rev":1,"body":"x"}),
+        ),
+        (
+            "/api/context/memories/delete",
+            json!({"id":"x","expected_rev":1}),
+        ),
+    ] {
+        for token in [None, Some("test-codex-token")] {
+            assert_eq!(request(&st, path, "POST", body.clone(), token).await.0, 401);
+        }
+    }
+    assert_eq!(
+        request(
+            &st,
+            "/api/context/user-rules",
+            "GET",
+            Value::Null,
+            Some("test-codex-token")
+        )
+        .await
+        .0,
+        401
+    );
+    let (_, saved) = request(
+        &st,
+        "/api/context/user-rules",
+        "POST",
+        json!({"body":"先说结论","expected_hash":haro_core::context::hash_text("")}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(saved["status_code"], 0);
+    assert_eq!(
+        std::fs::read_to_string(root.join("USER_RULES.md")).unwrap(),
+        "先说结论"
+    );
+    let (_, created) = request(
+        &st,
+        "/api/context/memories",
+        "POST",
+        json!({"project_id":p.project.id,"body":"secret=never-show"}),
+        Some("test-local-token"),
+    )
+    .await;
+    let item = &created["data"]["item"];
+    assert_eq!(item["status"], "active");
+    assert!(!item.to_string().contains("never-show"));
+    let (_, edited) = request(
+        &st,
+        "/api/context/memories/edit",
+        "POST",
+        json!({"id":item["id"],"expected_rev":1,"body":"updated"}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(edited["status_code"], 0);
+    let (_, stale) = request(
+        &st,
+        "/api/context/memories/delete",
+        "POST",
+        json!({"id":item["id"],"expected_rev":1}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(stale["status_code"], 409);
+    let (_, deleted) = request(
+        &st,
+        "/api/context/memories/delete",
+        "POST",
+        json!({"id":item["id"],"expected_rev":2}),
+        Some("test-local-token"),
+    )
+    .await;
+    assert_eq!(deleted["status_code"], 0);
+    assert!(
+        st.store
+            .list_context_memories(&p.project.id, Some("active"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn memory_review_mcp_requires_owner_dm_and_live_owner_turn_even_with_desktop_token() {
+    let (st, root) = crate::tests::test_app_state();
+    let mut settings = st.store.load_settings();
+    settings.owner_user_ids = vec!["owner".into()];
+    settings.bots.clear();
+    settings.ensure_bots();
+    st.store.save_settings(&settings).unwrap();
+    st.store
+        .ensure_session("dm:owner", ChatType::Dm, "owner", "主人", TrustTier::Owner)
+        .unwrap();
+    st.store
+        .ensure_session(
+            "dm:external",
+            ChatType::Dm,
+            "external",
+            "客户",
+            TrustTier::External,
+        )
+        .unwrap();
+    st.store
+        .ensure_session(
+            "group:test",
+            ChatType::Group,
+            "test",
+            "群",
+            TrustTier::Owner,
+        )
+        .unwrap();
+    let p = st.store.resolve_context_project(&root).unwrap();
+    let (_, v) = request(
+        &st,
+        "/api/context/propose",
+        "POST",
+        json!({"project_id":p.project.id,"kind":"fact","body":"remember me"}),
+        Some("test-local-token"),
+    )
+    .await;
+    let review = json!({"session_key":"dm:owner","owner_turn_token":"worker-token","id":v["data"]["item"]["id"],"expected_rev":1,"accept":true});
+    let leases = st.orchestrator.session_turn_leases();
+    leases
+        .lock()
+        .unwrap()
+        .entry("dm:owner".into())
+        .or_default()
+        .push(haro_hub::SessionTurnLease {
+            memory_task_id: Some("task".into()),
+            spawned_tasks: vec![],
+            group_send_attempted: false,
+            wecom_owner_input: None,
+            token: "worker-token".into(),
+            allow_owner_tools: false,
+            allow_hub_tools: false,
+            image_only: true,
+            bot_id: None,
+            is_desktop_only: false,
+        });
+    for token in [None, Some("test-local-token"), Some("test-codex-token")] {
+        assert_eq!(
+            request(
+                &st,
+                "/api/hub/review-memory-candidate",
+                "POST",
+                review.clone(),
+                token
+            )
+            .await
+            .1["status_code"],
+            403
+        );
+    }
+    let mut missing = review.clone();
+    missing.as_object_mut().unwrap().remove("owner_turn_token");
+    assert_eq!(
+        request(
+            &st,
+            "/api/hub/review-memory-candidate",
+            "POST",
+            missing,
+            Some("test-local-token")
+        )
+        .await
+        .0,
+        422
+    );
+    st.orchestrator
+        .owner_turn_leases()
+        .lock()
+        .unwrap()
+        .entry("dm:owner".into())
+        .or_default()
+        .insert("owner-token".into());
+    let mut owner = review;
+    owner["owner_turn_token"] = json!("owner-token");
+    for session in ["dm:external", "group:test"] {
+        let mut q = owner.clone();
+        q["session_key"] = json!(session);
+        assert_eq!(
+            request(
+                &st,
+                "/api/hub/review-memory-candidate",
+                "POST",
+                q,
+                Some("test-local-token")
+            )
+            .await
+            .1["status_code"],
+            403
+        );
+    }
+    assert_eq!(
+        request(
+            &st,
+            "/api/hub/review-memory-candidate",
+            "POST",
+            owner.clone(),
+            Some("test-codex-token")
+        )
+        .await
+        .1["status_code"],
+        0
+    );
+    assert_eq!(
+        request(
+            &st,
+            "/api/hub/review-memory-candidate",
+            "POST",
+            owner,
+            Some("test-codex-token")
+        )
+        .await
+        .1["status_code"],
+        409
+    );
+}
 
 async fn request(
     st: &AppState,

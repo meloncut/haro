@@ -1,12 +1,311 @@
-.context-panel { margin: 28px 0; padding-top: 24px; border-top: 1px solid var(--border-color, #d8dde5); }
-.context-panel h3 { margin: 0 0 12px; }
-.context-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
-.context-toolbar input:not([type=checkbox]), .context-toolbar select { min-width: 130px; flex: 1; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color, #c6ccd6); background: var(--bg-card, transparent); color: inherit; }
-.context-card { border: 1px solid var(--border-color, #d8dde5); border-radius: 10px; padding: 16px; margin: 12px 0; }
-.context-original { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.65; max-height: 320px; overflow: auto; margin: 12px 0; }
-.context-meta { font-size: 12px; opacity: .8; overflow-wrap: anywhere; line-height: 1.6; margin: 6px 0; }
-.context-select { display: inline-flex; align-items: center; gap: 6px; width: auto; flex: none; white-space: nowrap; }
-.context-select input[type=checkbox] { width: auto; flex: none; margin: 0; }
-.context-card summary { cursor: pointer; font-size: 13px; padding: 8px 0; overflow-wrap: anywhere; }
-#context-status { font-size: 13px; line-height: 1.6; min-height: 24px; margin: 12px 0; }
-#context-checkpoint-body { width: 100%; min-height: 140px; font-family: monospace; padding: 10px; background: transparent; color: inherit; border: 1px solid var(--border-color, #c6ccd6); border-radius: 6px; }
+﻿#tab-memory .mem-page {
+  max-width: 900px;
+  padding: 8px 24px 32px;
+  gap: 0;
+}
+#context-legacy-compat {
+  display: none !important;
+}
+.context-page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 28px;
+  gap: 20px;
+}
+.context-eyebrow {
+  color: var(--accent, #0d927b);
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.context-page-heading h2 {
+  font-size: 30px;
+  letter-spacing: -1px;
+  margin: 8px 0;
+}
+.context-page-heading p {
+  color: var(--text-secondary, #747b83);
+  margin: 0;
+  font-size: 13px;
+}
+.context-private {
+  border: 1px solid var(--border, #e5e8e6);
+  border-radius: 30px;
+  padding: 6px 12px;
+  color: var(--text-secondary, #747b83);
+  white-space: nowrap;
+  font-size: 12px;
+}
+.context-panel {
+  margin: 0 0 22px;
+  padding: 24px;
+  border: 1px solid var(--border, #e5e8e6);
+  border-radius: 16px;
+  background: var(--card, #fff);
+}
+.context-section-heading,
+.context-memory-heading,
+.context-personal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.context-section-heading {
+  margin-bottom: 18px;
+}
+.context-section-heading h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.context-section-mark {
+  font-size: 29px;
+  font-weight: 300;
+  color: var(--text-muted, #bdc8c3);
+}
+.context-meta {
+  font-size: 12px;
+  color: var(--text-secondary, #747b83);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  margin: 5px 0;
+}
+#context-user-rules,
+#context-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 90px;
+  border: 1px solid var(--border, #e2e8e5);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.8;
+  background: var(--bg, #f7faf8);
+  color: inherit;
+}
+#context-user-rules:focus,
+#context-editor textarea:focus {
+  outline: 2px solid #8bc8b9;
+  outline-offset: 2px;
+}
+.context-personal-footer {
+  margin-top: 12px;
+}
+.context-capacity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary, #747b83);
+  font-size: 11px;
+}
+.context-capacity progress {
+  width: 85px;
+  height: 5px;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  accent-color: #159578;
+}
+.context-capacity progress::-webkit-progress-bar {
+  background: #e9efec;
+}
+.context-capacity progress::-webkit-progress-value {
+  background: #159578;
+}
+.context-projects {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 18px;
+}
+.context-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border, #e5e8e6);
+  border-radius: 9px;
+  padding: 9px 13px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.context-project.selected {
+  border-color: #88bbae;
+  color: #16745f;
+  background: #eaf5ef;
+}
+.context-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fbe9e2;
+  color: #b25e48;
+  border-radius: 20px;
+  font-size: 10px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 3px;
+}
+.context-tabs {
+  display: flex;
+  gap: 22px;
+}
+.context-tabs button {
+  cursor: pointer;
+  border: 0;
+  padding: 12px 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-secondary, #747b83);
+  border-bottom: 2px solid transparent;
+}
+.context-tabs button[aria-selected="true"] {
+  color: #187b63;
+  font-weight: 600;
+  border-bottom-color: #187b63;
+}
+.context-memory-heading {
+  border-bottom: 1px solid var(--border, #e5e8e6);
+  margin-bottom: 16px;
+}
+.context-card {
+  border: 1px solid var(--border, #e5e8e6);
+  border-radius: 11px;
+  padding: 18px;
+  margin: 12px 0;
+}
+.context-card-label {
+  font-size: 11px;
+  color: #28836f;
+  display: block;
+  margin-top: 13px;
+}
+.context-original {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.8;
+  max-height: 320px;
+  overflow: auto;
+  margin: 8px 0 12px;
+}
+.context-card-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 15px;
+  font-size: 12px;
+}
+.context-quiet {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--text-secondary, #747b83) !important;
+}
+.context-rule-alert {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  background: #f8f3e6;
+  color: #887140;
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 0 0 10px;
+}
+.context-rule-alert[hidden],
+#context-editor[hidden] {
+  display: none;
+}
+.context-text-button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+}
+.context-fold summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary, #747b83);
+  padding: 8px 0;
+}
+.context-fold summary span {
+  float: right;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.context-fold pre {
+  font-size: 11px;
+}
+#context-recent {
+  padding: 10px 22px;
+  background: transparent;
+}
+.context-ledger-row {
+  padding: 12px 0;
+  border-top: 1px solid var(--border, #e5e8e6);
+  font-size: 12px;
+}
+.context-empty {
+  padding: 30px 12px;
+  text-align: center;
+  color: var(--text-secondary, #747b83);
+  font-size: 12px;
+}
+.context-empty strong {
+  color: var(--text, #36453d);
+  font-size: 14px;
+  font-weight: 500;
+}
+#context-status {
+  font-size: 12px;
+  min-height: 18px;
+  color: #24816b;
+  margin: -7px 0 12px;
+}
+#context-editor {
+  background: var(--bg, #f7faf8);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 12px 0;
+}
+#context-editor label {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+#context-editor .btn {
+  margin: 8px 8px 0 0;
+}
+#context-task-ledger-list {
+  max-height: 360px;
+  overflow: auto;
+}
+@media (max-width: 650px) {
+  #tab-memory .mem-page {
+    padding: 20px 12px;
+  }
+  .context-panel {
+    padding: 16px;
+  }
+  .context-section-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .context-private {
+    display: none;
+  }
+  .context-fold summary span {
+    display: none;
+  }
+}

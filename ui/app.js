@@ -5900,6 +5900,13 @@
       return;
     }
 
+    const memoryLink = el("context-task-ledger");
+    const memoryList = el("context-task-ledger-list");
+    if (memoryLink && memoryList) {
+      if (memoryLink.dataset.taskId !== task.task_id) { window.HaroMemoryContext.invalidateTaskLedger(memoryList); memoryList.hidden = true; memoryList.replaceChildren(); }
+      memoryLink.dataset.taskId = task.task_id;
+      memoryLink.onclick = function () { window.HaroMemoryContext.showTaskLedger(task.task_id, memoryList); };
+    }
     const bodyScroll = el("drawer-body").scrollTop;
     el("drawer-short-id").textContent = getTaskShortRef(task);
     if (!isRenamingTask) {

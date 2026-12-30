@@ -16,6 +16,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+rfd = "0.18"
 haro-core.workspace = true
 haro-server.workspace = true
 

@@ -4,14 +4,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-const SCHEMA_REVISION: &str = "mcp-schema-v4";
+const SCHEMA_REVISION: &str = "mcp-schema-v5";
 
 /// Returns the complete tool definitions exposed by `haro-mcp`.
 pub fn tools_schema() -> Value {
     json!([
         {
             "name": "haro_propose_memory",
-            "description": "仅在主人明确要求记录或纠偏时，为当前任务所属项目提交软记忆候选；必须经桌面人工审阅才能生效。不能写 active、全局规则或 USER_RULES。",
+            "description": "仅在主人明确要求记录或纠偏时，为当前任务所属项目提交软记忆候选；必须经主人确认才能生效。不能写 active、全局规则或 USER_RULES。",
             "inputSchema": {"type":"object","additionalProperties":false,"properties":{
                 "session_key":{"type":"string"},"task_id":{"type":"string"},
                 "kind":{"type":"string","enum":["fact","decision","contract","pref"]},
@@ -247,6 +247,20 @@ pub fn tools_schema() -> Value {
     ])
 }
 
+/// The review capability is absent from ordinary worker/shared MCP discovery.
+pub fn tools_schema_for_owner(owner: bool) -> Value {
+    let mut tools = tools_schema();
+    if owner { tools.as_array_mut().unwrap().push(json!({
+        "name":"haro_review_memory_candidate",
+        "description":"仅限主人私聊明确确认指定候选后审批。有歧义先问清；必须传本轮 owner_turn_token，后台任务不可用。",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "session_key":{"type":"string"},"owner_turn_token":{"type":"string"},
+            "id":{"type":"string"},"expected_rev":{"type":"integer"},"accept":{"type":"boolean"},"supersedes_rev":{"type":["integer","null"]}
+        },"required":["session_key","id","expected_rev","accept"]}
+    })); }
+    tools
+}
+
 /// Maps an MCP tool name to its backend HTTP/UDS route path.
 pub fn endpoint_for(tool: &str) -> Option<&'static str> {
     let canonical = tool.strip_prefix("wecom_").map(|suffix| format!("haro_{suffix}"));
@@ -262,6 +276,7 @@ pub fn endpoint_for(tool: &str) -> Option<&'static str> {
         "haro_request_approval" => Some("/api/hub/request-approval"),
         "haro_search_history" => Some("/api/hub/search-history"),
         "haro_propose_memory" => Some("/api/hub/propose-memory"),
+        "haro_review_memory_candidate" => Some("/api/hub/review-memory-candidate"),
         "haro_record_lesson" => Some("/api/hub/record-lesson"),
         "haro_list_groups" => Some("/api/hub/list-groups"),
         "haro_send_group_message" => Some("/api/hub/send-group-message"),
@@ -422,7 +437,7 @@ mod tests {
         let s1 = capability_signature();
         let s2 = capability_signature();
         assert_eq!(s1, s2);
-        assert!(s1.starts_with("mcp-schema-v4:"));
+        assert!(s1.starts_with("mcp-schema-v5:"));
         for tool in required_tool_names() {
             assert!(endpoint_for(tool).is_some(), "missing endpoint for {tool}");
         }

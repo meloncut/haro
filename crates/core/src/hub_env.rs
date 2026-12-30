@@ -14,6 +14,7 @@ fn resolve(suffix: &str, read: impl Fn(&str) -> Result<String, std::env::VarErro
 }
 
 pub const CREDENTIAL_KEYS: &[&str] = &[
+    "HARO_HUB_OWNER_TOOLS", "WECOM_HUB_OWNER_TOOLS",
     "HARO_HUB_TOKEN", "HARO_HUB_URL", "HARO_HUB_SOCKET", "HARO_HUB_MCP_SOCK", "HARO_HUB_TURN_TOKEN",
     "WECOM_HUB_TOKEN", "WECOM_HUB_URL", "WECOM_HUB_SOCKET", "WECOM_HUB_MCP_SOCK", "WECOM_HUB_TURN_TOKEN",
 ];

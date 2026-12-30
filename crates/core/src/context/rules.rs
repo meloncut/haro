@@ -152,7 +152,7 @@ pub struct ContextInput<'a> {
 
 #[derive(Clone)]
 pub struct ContextPlan {
-    pub project_id: String,
+    pub project_id: Option<String>,
     pub rules_hash: String,
     pub prefix: String,
     pub incremental_rules: String,
@@ -237,28 +237,35 @@ pub struct ContextLedgerEntry {
 
 impl Store {
     pub fn prepare_context(&self, input: ContextInput<'_>) -> Result<ContextPlan> {
-        ensure!(
-            !input.session_key.is_empty(),
-            "context session key is required"
-        );
         let scope = self.resolve_context_project(input.cwd)?;
-        if let Some(t) = input.task_id {
-            self.bind_task_context_project(t, &scope.project.id)?;
+        if let Some(t) = input.task_id { self.bind_task_context_project(t, &scope.project.id)?; }
+        let rules = self.inspect_context_rules(input.data_dir, input.cwd, input.engine, input.include_user_rules)?;
+        self.prepare_scoped_context(input, Some(scope.project), rules, false)
+    }
+    pub fn prepare_conversation_context(&self, input: ContextInput<'_>) -> Result<ContextPlan> {
+        let project = self.infer_context_project(input.query)?;
+        let mut rules = Vec::new();
+        let user = input.data_dir.join("USER_RULES.md");
+        if input.include_user_rules && user.exists() { rules.push(read_rule(self, &user, 2048, false)?); }
+        if let Some(p) = &project {
+            for repo in self.context_repos(&p.id)? {
+                if Path::new(&repo.path).is_dir() {
+                    // The orchestrator cwd is not this checkout: inject trusted bodies explicitly.
+                    rules.extend(self.inspect_context_rules(input.data_dir, Path::new(&repo.path), HarnessKind::ClaudeCode, false)?);
+                }
+            }
         }
-        let rules = self.inspect_context_rules(
-            input.data_dir,
-            input.cwd,
-            input.engine,
-            input.include_user_rules,
-        )?;
+        self.prepare_scoped_context(input, project, rules, true)
+    }
+    fn prepare_scoped_context(&self, input: ContextInput<'_>, project: Option<Project>, rules: Vec<RuleFile>, conversation: bool) -> Result<ContextPlan> {
+        ensure!(!input.session_key.is_empty(), "context session key is required");
+        let project_id = project.as_ref().map(|p| p.id.clone());
+        let pid = project_id.as_deref().unwrap_or("");
         let mut manifest = BTreeMap::<String, RuleStamp>::new();
         let has_user = input.data_dir.join("USER_RULES.md").exists();
         let fallback = if !has_user { input.legacy_memory } else { "" };
         // Engine and project identity are part of the prefix version. Never persist credentials.
-        let card = format!(
-            "\n[Project {} rev:{}]\n{}\nRepository: {}\n",
-            scope.project.id, scope.project.rev, scope.project.name, scope.repo.path
-        );
+        let card = project.as_ref().map(|p| format!("\n[Project {} rev:{}]\n{}\n", p.id, p.rev, p.name)).unwrap_or_default();
         let base = format!(
             "{}\n{}\n{}\n{:?}",
             input.system_prompt, fallback, card, input.engine
@@ -283,7 +290,7 @@ impl Store {
         }
         let manifest_json = serde_json::to_string(&manifest)?;
         let rules_hash = hash_text(&manifest_json);
-        let prior=self.conn.lock().unwrap().query_row("SELECT project_id,manifest_json,frozen_prefix,injected_json,turn_seq FROM context_sessions WHERE session_key=?1",[input.session_key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional()?;
+        let prior=self.conn.lock().unwrap().query_row("SELECT project_id,manifest_json,frozen_prefix,injected_json,turn_seq FROM context_sessions WHERE session_key=?1",[input.session_key],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional()?;
         let previous_manifest: BTreeMap<String, RuleStamp> = prior
             .as_ref()
             .map(|p| serde_json::from_str(&p.1))
@@ -295,9 +302,9 @@ impl Store {
         // Adopt a pre-MVP session without breaking its continuation when no rule files exist.
         // If new rule files are present, discard the unknown old rule context immediately.
         let refresh = input.has_engine_session
-            && ((prior.is_none() && !rules.is_empty())
+            && ((prior.is_none() && (!rules.is_empty() || (conversation && project_id.is_some())))
                 || changed
-                || prior.as_ref().is_some_and(|p| p.0 != scope.project.id));
+                || prior.as_ref().is_some_and(|p| p.0 != project_id));
         let resumed = input.has_engine_session && !refresh;
         let mut injected: HashSet<String> = if resumed {
             prior
@@ -310,7 +317,7 @@ impl Store {
         };
         // A rejected/replaced item already present in the engine history requires a fresh context.
         let active = self
-            .list_context_memories(&scope.project.id, Some("active"))?
+            .list_context_memories(pid, Some("active"))?
             .into_iter()
             .map(|m| format!("{}:{}", m.id, m.rev))
             .collect::<HashSet<_>>();
@@ -358,11 +365,11 @@ impl Store {
             String::new()
         };
         let retrieval =
-            self.retrieve_context_memories(&scope.project.id, input.query, &injected)?;
+            self.retrieve_context_memories(pid, input.query, &injected)?;
         let fresh_retrieval = if injected.is_empty() {
             retrieval.clone()
         } else {
-            self.retrieve_context_memories(&scope.project.id, input.query, &HashSet::new())?
+            self.retrieve_context_memories(pid, input.query, &HashSet::new())?
         };
         let mut fresh_dynamic = fresh_retrieval
             .items
@@ -392,7 +399,7 @@ impl Store {
             fresh_dynamic.push_str(&block);
         }
         let rule_decisions=rules.iter().map(|r|json!({"path":r.path,"sha256":r.sha256,"trusted":r.trusted,"reason":if r.state == "oversized" {"oversized"}else if !r.trusted {"needs_trust"}else if r.native_read {"native_read_audited_no_body_injected"}else if resumed && !refresh && previous_manifest.contains_key(&r.path) {"frozen_prefix_reused"}else{"trusted_body_injected"}})).collect::<Vec<_>>();
-        let decisions = json!({"project_id":scope.project.id,"rules":rule_decisions,"memories":retrieval.decisions,
+        let decisions = json!({"project_id":project_id,"project_name":project.as_ref().map(|p| &p.name),"rules":rule_decisions,"memories":retrieval.decisions,
             "soft_memory_tokens":retrieval.total_tokens,"soft_memory_budget":MEMORY_TOKEN_BUDGET,"checkpoint_tokens":token_bound(&checkpoint),"refresh":refresh,
             "native_rule_limit":"Trust records authorization only. Native engine file reads are not intercepted.",
             "legacy_memory_fallback":!has_user,"memory_items":retrieval.items});
@@ -402,7 +409,7 @@ impl Store {
             &prefix
         }) + token_bound(&dynamic);
         Ok(ContextPlan {
-            project_id: scope.project.id,
+            project_id,
             rules_hash,
             prefix,
             incremental_rules,

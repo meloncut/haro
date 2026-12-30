@@ -19,7 +19,13 @@ pub(crate) fn router(st: AppState) -> Router<AppState> {
         .route("/api/context/projects", get(projects).post(create_project))
         .route("/api/context/resolve", post(resolve))
         .route("/api/context/repos", get(repos).post(attach_repo))
-        .route("/api/context/memories", get(memories))
+        .route(
+            "/api/context/user-rules",
+            get(user_rules).post(save_user_rules),
+        )
+        .route("/api/context/memories", get(memories).post(add_memory))
+        .route("/api/context/memories/edit", post(edit_memory))
+        .route("/api/context/memories/delete", post(delete_memory))
         .route("/api/context/propose", post(propose))
         .route("/api/context/review", post(review))
         .route("/api/context/rules", get(rules))
@@ -34,7 +40,11 @@ pub(crate) fn router(st: AppState) -> Router<AppState> {
         .route_layer(axum::middleware::from_fn_with_state(st, catalog::authorize))
 }
 async fn projects(State(st): State<AppState>) -> Json<Value> {
-    map_tool_result(st.store.context_projects().map(|v| json!({"projects":v})))
+    map_tool_result((|| -> anyhow::Result<Value> {
+        st.store.sync_context_themes()?;
+        let projects = st.store.context_project_summaries()?;
+        Ok(json!({"projects":projects}))
+    })())
 }
 #[derive(Deserialize)]
 struct ProjectName {
@@ -302,3 +312,112 @@ pub(crate) async fn hub_propose(
 
 #[cfg(test)]
 mod tests;
+
+async fn user_rules(State(st): State<AppState>) -> Json<Value> {
+    map_tool_result(st.store.user_rules(&st.data_dir))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserRulesEdit {
+    body: String,
+    expected_hash: String,
+}
+async fn save_user_rules(State(st): State<AppState>, Json(q): Json<UserRulesEdit>) -> Json<Value> {
+    map_tool_result(
+        st.store
+            .save_user_rules(&st.data_dir, &q.body, &q.expected_hash),
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManualMemory {
+    project_id: String,
+    body: String,
+}
+async fn add_memory(State(st): State<AppState>, Json(q): Json<ManualMemory>) -> Json<Value> {
+    map_tool_result(
+        st.store
+            .add_context_memory(&q.project_id, &q.body)
+            .map(|item| json!({"item":item})),
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryEdit {
+    id: String,
+    expected_rev: i64,
+    body: String,
+}
+async fn edit_memory(State(st): State<AppState>, Json(q): Json<MemoryEdit>) -> Json<Value> {
+    map_tool_result(
+        st.store
+            .edit_context_memory(&q.id, q.expected_rev, Some(&q.body))
+            .map(|_| json!({"saved":true})),
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryDelete {
+    id: String,
+    expected_rev: i64,
+}
+async fn delete_memory(State(st): State<AppState>, Json(q): Json<MemoryDelete>) -> Json<Value> {
+    map_tool_result(
+        st.store
+            .edit_context_memory(&q.id, q.expected_rev, None)
+            .map(|_| json!({"deleted":true})),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HubReview {
+    session_key: String,
+    owner_turn_token: String,
+    id: String,
+    expected_rev: i64,
+    accept: bool,
+    supersedes_rev: Option<i64>,
+}
+pub(crate) async fn hub_review(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    ext: Option<Extension<catalog::McpSocketTransport>>,
+    Json(q): Json<HubReview>,
+) -> Json<Value> {
+    // The generic desktop bypass is deliberately insufficient for this MCP operation.
+    let owner_dm = st.store.get_session(&q.session_key).is_some_and(|s| {
+        s.chat_type == haro_core::ChatType::Dm && s.trust_tier == haro_core::TrustTier::Owner
+    });
+    let live_owner = haro_hub::verify_session_turn_lease(
+        &st.orchestrator.session_turn_leases(),
+        &q.session_key,
+        Some(&q.owner_turn_token),
+        true,
+        false,
+    ) || haro_hub::verify_owner_turn_lease(
+        &st.orchestrator.owner_turn_leases(),
+        &q.session_key,
+        Some(&q.owner_turn_token),
+    );
+    if !owner_dm
+        || !live_owner
+        || st.orchestrator.is_in_relay(&q.session_key)
+        || !catalog::authorize_hub_tool(
+            &st,
+            &headers,
+            ext.as_ref().map(|e| &e.0),
+            &q.session_key,
+            Some(&q.owner_turn_token),
+            true,
+            false,
+        )
+    {
+        return err(403, "仅限主人私聊使用本轮主人凭证确认记忆");
+    }
+    map_tool_result(
+        st.store
+            .review_context_memory(&q.id, q.expected_rev, q.accept, q.supersedes_rev)
+            .map(|_| json!({"reviewed":true})),
+    )
+}

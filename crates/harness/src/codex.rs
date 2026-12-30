@@ -425,6 +425,7 @@ impl CodexHarness {
                 .any(|tag| tag == "haro-owner-access" || tag == "haro-hub-access");
         if is_hub_orchestrator && let Some(token) = &self.token {
             cmd.env("HARO_HUB_TOKEN", token.as_str());
+            if req.tags.iter().any(|tag| tag == "haro-owner-access") { cmd.env("HARO_HUB_OWNER_TOOLS", "1"); }
             if let Some(url) = self.hub_url.read().unwrap().as_deref() {
                 cmd.env("HARO_HUB_URL", url);
             }
@@ -447,7 +448,7 @@ impl CodexHarness {
                     .arg("-c")
                     .arg(format!("mcp_servers.haro-hub.command={quoted}"))
                     .arg("-c")
-                    .arg(r#"mcp_servers.haro-hub.env_vars=["HARO_HUB_TOKEN","HARO_HUB_URL","HARO_HUB_TURN_TOKEN"]"#)
+                    .arg(r#"mcp_servers.haro-hub.env_vars=["HARO_HUB_TOKEN","HARO_HUB_URL","HARO_HUB_TURN_TOKEN","HARO_HUB_OWNER_TOOLS"]"#)
                     // exec 无人值守无法人工审批；仅对 haro-hub 这一个服务自动放行工具调用。
                     // 沙箱仍为 read-only，高危动作由中枢服务端租约与 haro_request_approval 把关。
                     .arg("-c")

@@ -1,5 +1,7 @@
 //! Project-scoped memory and context. No engine tool interception or authorization recovery.
+mod editing;
 mod retrieval;
+mod routing;
 mod rules;
 mod storage;
 use anyhow::{Result, ensure};
@@ -11,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 pub use storage::*;
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/001_memory_context.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("migrations/001_memory_context.sql"), include_str!("migrations/002_memory_ux.sql")];
 
 pub(crate) fn check_schema_version(conn: &Connection) -> Result<()> {
     let exists: bool = conn.query_row(
@@ -166,3 +168,5 @@ pub fn redact_json(value: &serde_json::Value) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ux_tests;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::SystemTime;
-use haro_core::mcp_schema::{endpoint_for, tools_schema};
+use haro_core::mcp_schema::endpoint_for;
 
 fn hub_base_url() -> String {
     haro_core::hub_env::var("URL")
@@ -172,6 +172,12 @@ async fn send_hub_call(clients: &mut HubClients, path: &str, args: &Value, targe
                 .filter(|s| !s.is_empty())
         });
 
+    let mut payload = args.clone();
+    if path == "/api/hub/review-memory-candidate" && payload.get("owner_turn_token").is_none() {
+        if let Some(tok) = &turn_token { payload["owner_turn_token"] = json!(tok); }
+    }
+    let args = &payload;
+
     match target {
         #[cfg(unix)]
         HubTarget::UnixSocket { sock } => {
@@ -294,7 +300,7 @@ async fn main() {
                 &json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": { "tools": tools_schema() }
+                    "result": { "tools": haro_core::mcp_schema::tools_schema_for_owner(haro_core::hub_env::var("OWNER_TOOLS").as_deref() == Ok("1")) }
                 }),
             ),
             "tools/call" => {
@@ -344,7 +350,7 @@ mod tests {
 
     #[test]
     fn mcp_schema_exposes_send_image_and_maps_all_endpoints() {
-        let schema = tools_schema();
+        let schema = haro_core::mcp_schema::tools_schema();
         let tools = schema.as_array().expect("tools schema must be an array");
         assert!(tools.len() >= 9);
 
