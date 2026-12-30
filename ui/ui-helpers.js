@@ -11,6 +11,8 @@
   }
 })(typeof globalThis !== "undefined" ? globalThis : window, function () {
   "use strict";
+  const ChannelRegistry = typeof module === "object" && module.exports ? require("./channel-registry.js") : globalThis.HaroChannels;
+
 
   const ENGINE_NAME_PATTERN = /(?:Antigravity|Codex(?:\s*\(ChatGPT\))?|Claude\s*Code)/gi;
   const EMPTY_SUMMARY_FALLBACK_PATTERN = /^(?:Antigravity|Codex(?:\s*\(ChatGPT\))?|Claude\s*Code)\s*子会话已完成任务。?$/;
@@ -1741,26 +1743,7 @@
    * @returns {string}
    */
   function formatChannelShortLabel(channel, sessionKey) {
-    const ch = String(channel || "").trim().toLowerCase();
-    const sk = String(sessionKey || "").trim().toLowerCase();
-    if (ch === "desktop" || sk.indexOf("desktop_dm:") === 0) {
-      return "本地";
-    }
-    if (ch === "telegram" || ch === "tg" || sk.indexOf("dm:tg_") === 0 || sk.indexOf("group:tg_") === 0) {
-      return "Telegram";
-    }
-    if (ch === "kook" || ch === "kaiheila" || sk.indexOf("dm:kook_") === 0 || sk.indexOf("group:kook_") === 0) {
-      return "KOOK";
-    }
-    if (ch === "discord" || /^(dm|group):discord_/.test(sk)) return "Discord";
-    if (ch === "slack" || /^(dm|group):slack_/.test(sk)) return "Slack";
-    if (ch === "feishu") {
-      return "飞书";
-    }
-    if (ch === "dingtalk") {
-      return "钉钉";
-    }
-    return "企微";
+    return ChannelRegistry.shortLabel(channel, sessionKey);
   }
 
   /**
@@ -1787,14 +1770,7 @@
     if (!bare) {
       return "";
     }
-    const kindLower = String(channelKind || "").toLowerCase();
-    if (kindLower === "telegram" && !/^tg_/i.test(bare) && /^-?\d+$/.test(bare)) {
-      bare = "tg_" + bare;
-    } else if (kindLower === "kook" && !/^kook_/i.test(bare) && /^\d+$/.test(bare)) {
-      bare = "kook_" + bare;
-    }
-    if (kindLower === "discord" && /^\d+$/.test(bare)) bare = "discord_" + bare;
-    if (kindLower === "slack" && /^[CDG][A-Z0-9]+(?:~[0-9]+\.[0-9]+)?$/.test(bare)) bare = "slack_" + bare;
+    bare = ChannelRegistry.normalizeTarget(channelKind, bare);
     return prefix + ":" + bare;
   }
 

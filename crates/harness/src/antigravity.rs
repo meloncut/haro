@@ -1424,7 +1424,7 @@ impl AntigravityHarness {
         self
     }
 
-    fn expected_haro_hub_mcp_command(&self) -> Option<PathBuf> {
+    fn hub_mcp_config(&self) -> Option<Value> {
         let config_path = if let Some(ref p) = self.mcp_config_override {
             p.clone()
         } else {
@@ -1437,7 +1437,18 @@ impl AntigravityHarness {
             }
         };
         let raw = std::fs::read_to_string(&config_path).ok()?;
-        let parsed: Value = serde_json::from_str(&raw).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    fn hub_mcp_service_name(&self) -> &'static str {
+        match self.hub_mcp_config() {
+            Some(config) if config.pointer("/mcpServers/haro-hub").is_none() && config.pointer("/mcpServers/wecom-hub").is_some() => "wecom-hub",
+            _ => "haro-hub",
+        }
+    }
+
+    fn expected_haro_hub_mcp_command(&self) -> Option<PathBuf> {
+        let parsed = self.hub_mcp_config()?;
         let cmd = parsed
             .pointer("/mcpServers/haro-hub/command")
             .or_else(|| parsed.pointer("/mcpServers/wecom-hub/command"))
@@ -1470,7 +1481,7 @@ impl AntigravityHarness {
             .map_err(|e| anyhow!("GetMcpServerStates failed: {}", e.message))?;
         Ok(haro_core::mcp_schema::is_live_mcp_server_fresh(
             &states,
-            "haro-hub",
+            self.hub_mcp_service_name(),
             expected_cmd,
             required_tools,
         ))
@@ -2709,6 +2720,11 @@ enum LsFullyIdleProbe {
 
 #[async_trait]
 impl Harness for AntigravityHarness {
+    fn capabilities(&self) -> crate::HarnessCapabilities {
+        crate::HarnessCapabilities { readonly_sandbox: self.supports_readonly_sandbox(), archive_sync: true, stateless_gatekeeper: true }
+    }
+    fn available_locally(&self) -> bool { true }
+
     fn kind(&self) -> HarnessKind {
         HarnessKind::Antigravity
     }
@@ -2898,7 +2914,7 @@ impl Harness for AntigravityHarness {
             .rpc_service(
                 "exa.language_server_pb.LanguageServerService",
                 "RefreshMcpServers",
-                json!({ "serverName": "haro-hub", "shallow": false }),
+                json!({ "serverName": self.hub_mcp_service_name(), "shallow": false }),
                 Duration::from_secs(10),
             )
             .await
@@ -4086,7 +4102,7 @@ mod tests {
             reasoning_effort: None,
             project_id: Some("7be9cacd-3593-4029-9f9a-47fadc6fc148".into()),
             default_project: None,
-            tags: vec!["wecom-orchestrator".into()],
+            tags: vec!["haro-orchestrator".into()],
             readonly_sandbox: false,
             turn_token: None,
             hard_timeout_sec: Some(5),

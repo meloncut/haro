@@ -440,7 +440,10 @@ impl CodexHarness {
                 && let Ok(quoted) = serde_json::to_string(&mcp_path.to_string_lossy().to_string())
             {
                 cmd.arg("-c")
-                    .arg("mcp_servers.wecom-hub.enabled=false")
+                    // Replace the whole legacy table: an enabled-only table is
+                    // invalid on a clean config, and an old URL must not coexist
+                    // with the stdio command. Disabled entries are never mounted.
+                    .arg(format!("mcp_servers.wecom-hub={{command={quoted},enabled=false}}"))
                     .arg("-c")
                     .arg(format!("mcp_servers.haro-hub.command={quoted}"))
                     .arg("-c")
@@ -904,6 +907,11 @@ fn select_codex_gatekeeper_model(model: &str, catalog: &[ModelOption]) -> Result
 
 #[async_trait]
 impl Harness for CodexHarness {
+    fn capabilities(&self) -> crate::HarnessCapabilities {
+        crate::HarnessCapabilities { readonly_sandbox: self.supports_readonly_sandbox(), archive_sync: true, stateless_gatekeeper: true }
+    }
+    fn available_locally(&self) -> bool { codex_binary_path().is_some() }
+
     async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
         let bin = self.binary().ok_or_else(|| anyhow!("未安装 Codex"))?;
         let selected = select_codex_gatekeeper_model(model, &self.resolve_fast_catalog().models)?;
@@ -1282,6 +1290,9 @@ mod tests {
             Some(mcp_bin),
         );
         let worker_envs: Vec<_> = worker_cmd.as_std().get_envs().collect();
+        for key in haro_core::hub_env::CREDENTIAL_KEYS {
+            assert!(worker_envs.contains(&(OsStr::new(key), None)), "worker inherited {key}");
+        }
         assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_TOKEN"), None)));
         assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_URL"), None)));
         assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_MCP_SOCK"), None)));

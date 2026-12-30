@@ -97,9 +97,22 @@ pub struct TurnResult {
     pub steps: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HarnessCapabilities {
+    pub readonly_sandbox: bool,
+    pub archive_sync: bool,
+    pub stateless_gatekeeper: bool,
+}
+
 /// 统一 AI 执行引擎抽象：新增任何本地 Harness 只需实现此 Trait。
 #[async_trait]
 pub trait Harness: Send + Sync {
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities { readonly_sandbox: self.supports_readonly_sandbox(), archive_sync: false, stateless_gatekeeper: false }
+    }
+    /// Synchronous discovery for dispatch paths that cannot await a probe.
+    fn available_locally(&self) -> bool { false }
+
     fn kind(&self) -> HarnessKind;
     /// 该引擎的后台干活子会话是否具备物理只读隔离沙盒（禁止改文件与执行写命令）。
     fn supports_readonly_sandbox(&self) -> bool {
@@ -187,6 +200,12 @@ impl HarnessRegistry {
         registry
     }
 
+    pub fn registered_kinds(&self) -> Vec<HarnessKind> {
+        let mut kinds: Vec<_> = self.engines.keys().copied().collect();
+        kinds.sort_by_key(|kind| HarnessKind::ALL.iter().position(|k| k == kind).unwrap_or(usize::MAX));
+        kinds
+    }
+
     pub fn register(&mut self, engine: Arc<dyn Harness>) {
         self.engines.insert(engine.kind(), engine);
         self.cached_probes = Arc::new(tokio::sync::RwLock::new(None));
@@ -202,10 +221,7 @@ impl HarnessRegistry {
     /// 并发探测本机所有已适配 Harness 的安装状态、版本和能力标签，并刷新后台缓存。
     pub async fn probe_all(&self) -> Vec<HarnessInfo> {
         let _guard = self.probe_refresh_lock.lock().await;
-        let engines: Vec<Arc<dyn Harness>> = HarnessKind::ALL
-            .iter()
-            .filter_map(|k| self.engines.get(k).cloned())
-            .collect();
+        let engines: Vec<Arc<dyn Harness>> = self.registered_kinds().iter().filter_map(|k| self.engines.get(k).cloned()).collect();
         let mut handles = Vec::with_capacity(engines.len());
         for engine in engines {
             handles.push(tokio::spawn(async move { engine.probe().await }));
@@ -231,7 +247,7 @@ impl HarnessRegistry {
     /// 无子进程开销的快速探测快照（绝不在 `/api/state` 路径触发外部 `--version` 子进程）。
     pub async fn probe_fast_all(&self) -> Vec<HarnessInfo> {
         let mut out = Vec::with_capacity(HarnessKind::ALL.len());
-        for kind in HarnessKind::ALL {
+        for kind in self.registered_kinds() {
             if let Some(engine) = self.engines.get(&kind) {
                 out.push(engine.probe_fast().await);
             }

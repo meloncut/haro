@@ -630,6 +630,11 @@ impl ClaudeCodeHarness {
 
 #[async_trait]
 impl Harness for ClaudeCodeHarness {
+    fn capabilities(&self) -> crate::HarnessCapabilities {
+        crate::HarnessCapabilities { readonly_sandbox: self.supports_readonly_sandbox(), archive_sync: false, stateless_gatekeeper: true }
+    }
+    fn available_locally(&self) -> bool { claude_binary_path().is_some() }
+
     async fn run_gatekeeper(&self, model: &str, prompt: &str) -> Result<String> {
         let bin=self.binary().ok_or_else(||anyhow!("未安装 Claude Code"))?;
         crate::gatekeeper::run_cli(HarnessKind::ClaudeCode,&bin,model,prompt).await

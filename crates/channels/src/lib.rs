@@ -1,3 +1,4 @@
+pub mod registry;
 pub mod overseas;
 pub mod discord;
 pub mod slack;
@@ -172,14 +173,7 @@ impl ChannelManager {
             if !ch_cfg.enabled {
                 continue;
             }
-            let has_required_creds = match ch_cfg.channel {
-                ChannelKind::WeCom => {
-                    !ch_cfg.app_id.trim().is_empty() && !ch_cfg.secret.trim().is_empty()
-                }
-                ChannelKind::Telegram | ChannelKind::Kook | ChannelKind::Discord => !ch_cfg.secret.trim().is_empty(),
-                ChannelKind::Slack => !ch_cfg.secret.trim().is_empty() && !ch_cfg.app_id.trim().is_empty(),
-                ChannelKind::Feishu | ChannelKind::DingTalk => false,
-            };
+            let has_required_creds = ch_cfg.channel.descriptor().has_credentials(&ch_cfg.app_id, &ch_cfg.secret);
             if !has_required_creds {
                 continue;
             }
@@ -264,73 +258,15 @@ impl ChannelManager {
             // Publish the accepted generation before spawning a receiver: a fast first
             // event must not be discarded between start() and adapter registration.
             self.active_configs.lock().unwrap().insert(runtime_key.clone(), sig.clone());
-            match ch_cfg.channel {
-                ChannelKind::WeCom => {
-                    let mut single_bot = normalized.clone();
-                    single_bot.channel = ch_cfg.channel;
-                    single_bot.enabled = ch_cfg.enabled;
-                    single_bot.app_id = ch_cfg.app_id.clone();
-                    single_bot.secret = ch_cfg.secret.clone();
-
-                    let ch = Arc::new(wecom::WeComChannel::new());
-                    if ch.start_bot(single_bot, wrapped).await.is_ok() {
-                        self.channels
-                            .lock()
-                            .unwrap()
-                            .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
-                        self.active_configs
-                            .lock()
-                            .unwrap()
-                            .insert(runtime_key, sig.clone());
-                    } else {
-                        self.active_configs.lock().unwrap().remove(&runtime_key);
-                    }
-                }
-                ChannelKind::Telegram => {
-                    let ch = Arc::new(telegram::TelegramChannel::new());
-                    if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
-                        tracing::warn!(
-                            bot_id = %normalized.id,
-                            channel_id = %ch_cfg.id,
-                            error = %e,
-                            "Telegram 渠道启动失败，已记录状态供面板展示"
-                        );
-                    }
-                    self.channels
-                        .lock()
-                        .unwrap()
-                        .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
-                    self.active_configs
-                        .lock()
-                        .unwrap()
-                        .insert(runtime_key, sig.clone());
-                }
-                ChannelKind::Kook => {
-                    let ch = Arc::new(kook::KookChannel::new());
-                    if let Err(e) = ch.start_channel(ch_cfg.clone(), wrapped).await {
-                        tracing::warn!(
-                            bot_id = %normalized.id,
-                            channel_id = %ch_cfg.id,
-                            error = %e,
-                            "KOOK 渠道启动失败，已记录状态供面板展示"
-                        );
-                    }
-                    self.channels
-                        .lock()
-                        .unwrap()
-                        .insert(runtime_key.clone(), ch as Arc<dyn ChannelAdapter>);
-                    self.active_configs
-                        .lock()
-                        .unwrap()
-                        .insert(runtime_key, sig.clone());
-                }
-                ChannelKind::Discord | ChannelKind::Slack => {
-                    let ch = Arc::new(socket_channel::SocketChannel::new(ch_cfg.channel));
-                    let _ = ch.start_channel(ch_cfg.clone(), wrapped).await;
-                    self.channels.lock().unwrap().insert(runtime_key.clone(), ch);
+            if let Some(registration) = registry::registration(ch_cfg.channel) {
+                let started = (registration.start)(normalized.clone(), ch_cfg.clone(), wrapped).await;
+                let keep = started.result.is_ok() || ch_cfg.channel.descriptor().retain_failed_connection;
+                if keep {
+                    self.channels.lock().unwrap().insert(runtime_key.clone(), started.adapter);
                     self.active_configs.lock().unwrap().insert(runtime_key, sig.clone());
+                } else {
+                    self.active_configs.lock().unwrap().remove(&runtime_key);
                 }
-                ChannelKind::Feishu | ChannelKind::DingTalk => {}
             }
         }
     }

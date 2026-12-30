@@ -248,7 +248,7 @@ pub struct SessionTurnLease {
 /// Shared registry of active per-turn session leases across orchestrator turns, relay turns, and worker image sends.
 pub type SessionTurnLeases = Arc<Mutex<HashMap<String, Vec<SessionTurnLease>>>>;
 
-/// Codex 总管提示词中的凭证说明：凭证经环境变量由 `wecom-hub-mcp` 自动补入请求，提示词不含凭证值本身。
+/// Codex 总管提示词中的凭证说明：凭证经环境变量由 `haro-mcp` 自动补入请求，提示词不含凭证值本身。
 const CODEX_TURN_TOKEN_HINT: &str = "\n\n【本轮凭证说明】\n本轮核验凭证已由系统自动注入，`haro-hub` MCP 工具由系统自动补全凭证：调用时不需要、也不要自己填写 `turn_token` / `owner_turn_token`，更不要传空字符串，直接省略这两个参数即可（其余参数如 `session_key` 照常填写）。";
 
 fn codex_inject_hint(prompt: &str) -> String {
@@ -1763,7 +1763,7 @@ impl Orchestrator {
             )),
             tags: {
                 let mut tags = vec![
-                    "wecom-orchestrator".into(),
+                    "haro-orchestrator".into(),
                     bot.id.clone(),
                     session.session_key.clone(),
                 ];
@@ -2372,7 +2372,7 @@ impl Orchestrator {
         group_name: &str,
     ) -> Result<(HarnessKind, bool)> {
         if let Ok(eng) = self.registry.get(chosen)
-            && eng.supports_readonly_sandbox()
+            && eng.capabilities().readonly_sandbox
         {
             return Ok((chosen, false));
         }
@@ -2382,9 +2382,9 @@ impl Orchestrator {
                 chosen.display_name()
             );
         }
-        for candidate in [HarnessKind::Codex, HarnessKind::ClaudeCode] {
+        for candidate in self.registry.registered_kinds() {
             if let Ok(eng) = self.registry.get(candidate)
-                && eng.supports_readonly_sandbox()
+                && eng.capabilities().readonly_sandbox
                 && eng.probe_fast().await.available
             {
                 return Ok((candidate, true));
@@ -2402,7 +2402,7 @@ impl Orchestrator {
         group_name: &str,
     ) -> Result<(HarnessKind, bool)> {
         if let Ok(eng) = self.registry.get(chosen)
-            && eng.supports_readonly_sandbox()
+            && eng.capabilities().readonly_sandbox
         {
             return Ok((chosen, false));
         }
@@ -2412,17 +2412,10 @@ impl Orchestrator {
                 chosen.display_name()
             );
         }
-        let candidates = [
-            (HarnessKind::Codex, haro_harness::codex_binary_path().is_some()),
-            (
-                HarnessKind::ClaudeCode,
-                haro_harness::claude_binary_path().is_some(),
-            ),
-        ];
-        for (candidate, available) in candidates {
-            if available
-                && let Ok(eng) = self.registry.get(candidate)
-                && eng.supports_readonly_sandbox()
+        for candidate in self.registry.registered_kinds() {
+            if let Ok(eng) = self.registry.get(candidate)
+                && eng.available_locally()
+                && eng.capabilities().readonly_sandbox
             {
                 return Ok((candidate, true));
             }
@@ -4063,8 +4056,8 @@ impl Orchestrator {
         let contacts = self.store.contacts_map();
         let (orch_model, orch_effort) = bot.effective_orchestrator_model_and_effort(settings);
         let mut relay_tags = vec![
-            "wecom-orchestrator".into(),
-            "wecom-task-relay".into(),
+            "haro-orchestrator".into(),
+            "haro-task-relay".into(),
             bot.id.clone(),
             fresh_session.session_key.clone(),
             task.task_id.clone(),

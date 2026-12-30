@@ -277,6 +277,7 @@ pub(super) async fn pull_history(
 
 #[cfg(test)]
 mod tests {
+    use haro_core::{BotProfile, InboundMessage, TrustTier};
     use super::*;
     use async_trait::async_trait;
     use haro_channels::{ChannelAdapter, HistoryMessage, InboundCallback};

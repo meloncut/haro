@@ -1,3 +1,6 @@
+pub mod channel_descriptor;
+#[cfg(test)]
+mod legacy_bot_tests;
 pub mod hub_env;
 pub mod catalog;
 pub mod config;

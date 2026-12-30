@@ -3,7 +3,7 @@
 
 Waits for active hub tasks (and optional target task notification + WS flush grace),
 serializes via <data_dir>/haro-restart.lock so Antigravity sidecar cannot race,
-discovers live wecom-desktop processes right before teardown, verifies BOTH haro.lock
+discovers live Haro desktop processes right before teardown, verifies BOTH haro.lock
 and TCP port are completely released, then launches /Applications/Haro.app and verifies
 single-instance health.
 """
@@ -128,7 +128,7 @@ def parse_haro_desktop_comm_lines(
     ps_comm_output: str,
     self_pid: int | None = None,
 ) -> list[int]:
-    """Parse `ps -ax -o pid=,comm=` output (full executable path, no args) into wecom-desktop PIDs."""
+    """Parse `ps -ax -o pid=,comm=` output (full executable path, no args) into Haro desktop PIDs."""
     pids: set[int] = set()
     for raw in ps_comm_output.splitlines():
         line = raw.strip()
@@ -170,7 +170,7 @@ def is_live_haro_desktop_pid(
     include_probes: bool = False,
     read_pid_args_fn=None,
 ) -> bool:
-    """Return True only if `pid` is still a live `wecom-desktop` process (not an exited probe)."""
+    """Return True only if `pid` is still a live Haro desktop process (not an exited probe)."""
     reader = _default_read_pid_args if read_pid_args_fn is None else read_pid_args_fn
     args = reader(pid)
     if args is None or not args.strip():
@@ -675,7 +675,7 @@ def smooth_restart(
         for pid in pids_to_stop:
             try:
                 os.kill(pid, signal.SIGTERM)
-                log(f"Sent SIGTERM to old wecom-desktop pid={pid}")
+                log(f"Sent SIGTERM to old Haro desktop pid={pid}")
             except ProcessLookupError:
                 pass
             except Exception as exc:
@@ -700,7 +700,7 @@ def smooth_restart(
             for pid in remaining:
                 try:
                     os.kill(pid, signal.SIGKILL)
-                    log(f"Sent SIGKILL to stuck wecom-desktop pid={pid}")
+                    log(f"Sent SIGKILL to stuck Haro desktop pid={pid}")
                 except ProcessLookupError:
                     pass
                 except Exception as exc:

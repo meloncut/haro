@@ -21,6 +21,9 @@ def migrate_json(raw, binary):
     entry = servers.get(PRIMARY, old)
     entry['command'] = str(binary)
     entry.pop('url', None)
+    if 'type' in entry:
+        entry['type'] = 'stdio'
+    entry.pop('transport', None)
     entry['args'] = []
     servers[PRIMARY] = entry
     return json.dumps(config, ensure_ascii=False, indent=2) + '\n'
@@ -32,7 +35,7 @@ def migrate_toml(raw, binary):
     chosen = PRIMARY if PRIMARY in servers else LEGACY
     lines, keep = [], True
     for line in raw.splitlines(keepends=True):
-        match = re.match(r'^\s*\[([^\]]+)\]\s*(?:#.*)?$', line.rstrip())
+        match = re.match(r'^\s*\[\[?([^\]]+)\]\]?\s*(?:#.*)?$', line.rstrip())
         if match:
             parts = [p.strip().strip('"\'') for p in match[1].split('.')]
             owned = len(parts) >= 2 and parts[0] == 'mcp_servers' and parts[1] in (PRIMARY, LEGACY)
@@ -40,7 +43,7 @@ def migrate_toml(raw, binary):
         if keep:
             lines.append(line)
     entry = dict(servers.get(chosen, {}))
-    entry.update(command=str(binary), args=[], enabled=True)
+    entry.update(command=str(binary), args=[])
     entry.pop('url', None)
     # JSON strings/arrays/bools are valid TOML values; nested environment tables
     # are emitted separately to preserve user-owned options without a dependency.
@@ -50,7 +53,15 @@ def migrate_toml(raw, binary):
         return json.dumps(v, ensure_ascii=False)
     out = ''.join(lines).rstrip() + '\n\n[mcp_servers.haro-hub]\n'
     out += ''.join(f'{json.dumps(k)} = {value(v)}\n' for k, v in entry.items())
-    tomllib.loads(out)
+    after = tomllib.loads(out)
+    if LEGACY in after.get('mcp_servers', {}):
+        raise ValueError('Unsupported dotted MCP keys; configuration left untouched')
+    def unrelated(config):
+        clean = dict(config)
+        clean['mcp_servers'] = {k: v for k, v in config.get('mcp_servers', {}).items() if k not in (PRIMARY, LEGACY)}
+        return clean
+    if unrelated(parsed) != unrelated(after):
+        raise ValueError('Migration would change unrelated configuration; left untouched')
     return out
 
 
@@ -80,13 +91,16 @@ def main():
         print(('Updating ' if args.apply else 'Would update ') + str(path))
         if args.apply:
             tmp = path.with_name(path.name + '.haro-migration.tmp')
+            created = False
             try:
                 with tmp.open('x', encoding='utf-8', newline='\n') as handle:
+                    created = True
                     handle.write(new)
                 os.chmod(tmp, path.stat().st_mode)
                 os.replace(tmp, path)
             finally:
-                tmp.unlink(missing_ok=True)
+                if created:
+                    tmp.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

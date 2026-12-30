@@ -6,7 +6,7 @@ use std::path::Path;
 
 const SCHEMA_REVISION: &str = "mcp-schema-v4";
 
-/// Returns the complete tool definitions exposed by `wecom-hub-mcp`.
+/// Returns the complete tool definitions exposed by `haro-mcp`.
 pub fn tools_schema() -> Value {
     json!([
         {

@@ -588,8 +588,11 @@ impl Store {
                 )
                 .optional()?
                 .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-                .unwrap_or_default()
-                .primary_bot_id();
+                .filter(|settings| !settings.bots.is_empty() || settings.has_legacy_flat_bot_config())
+                .map(|settings| settings.primary_bot_id())
+                // This migration predates named profiles; an unconfigured legacy
+                // database belongs to the historical identity, never a new default.
+                .unwrap_or_else(|| "bot-wecom-main".into());
             let tx = conn.unchecked_transaction()?;
             tx.execute(
                 "UPDATE messages SET bot_id = ?1 WHERE bot_id = ''",
@@ -5126,7 +5129,7 @@ mod tests {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "wecom-db-test-{label}-{}-{}-{}",
+            "haro-db-test-{label}-{}-{}-{}",
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default(),
             n

@@ -426,12 +426,9 @@ impl ArchiveSyncService {
         engine_name: &str,
         test_session_id: Option<&str>,
     ) -> anyhow::Result<Value> {
-        let kind = match engine_name {
-            "antigravity" => HarnessKind::Antigravity,
-            "codex" => HarnessKind::Codex,
-            _ => anyhow::bail!("400:仅支持 Antigravity 或 Codex 归档适配器"),
-        };
+        let kind = HarnessKind::from_str_opt(engine_name).ok_or_else(|| anyhow::anyhow!("400:未注册的归档适配器"))?;
         let engine = self.inner.registry.get(kind)?;
+        anyhow::ensure!(engine.capabilities().archive_sync, "400:该引擎尚不支持双向归档");
         let cap_note = match engine.verify_archive_capability().await {
             Ok(note) => note,
             Err(e) => {
@@ -748,6 +745,9 @@ mod tests {
     }
     #[async_trait]
     impl Harness for Client {
+        fn capabilities(&self) -> haro_harness::HarnessCapabilities {
+            haro_harness::HarnessCapabilities { archive_sync: true, ..Default::default() }
+        }
         fn kind(&self) -> HarnessKind {
             HarnessKind::Codex
         }
@@ -824,6 +824,9 @@ mod tests {
         }
         #[async_trait]
         impl Harness for BidirectionalMockClient {
+        fn capabilities(&self) -> haro_harness::HarnessCapabilities {
+            haro_harness::HarnessCapabilities { archive_sync: true, ..Default::default() }
+        }
             fn kind(&self) -> HarnessKind {
                 HarnessKind::Antigravity
             }

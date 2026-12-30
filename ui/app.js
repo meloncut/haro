@@ -364,50 +364,7 @@
     ]
   };
 
-  const CHANNEL_META = [
-    {
-      kind: "wecom",
-      name: "企业微信",
-      supported: true,
-      idLabel: "Bot ID（AccessKey）",
-      secretLabel: "Secret Key",
-      desc: "智能机器人长连接 · 已打通"
-    },
-    {
-      kind: "telegram",
-      name: "Telegram",
-      supported: true,
-      idLabel: "",
-      secretLabel: "Bot Token（BotFather）",
-      desc: "官方 Bot API 长轮询 · 免公网直连"
-    },
-    {
-      kind: "kook",
-      name: "KOOK",
-      supported: true,
-      idLabel: "",
-      secretLabel: "Bot Token（KOOK 开发者中心）",
-      desc: "官方 WebSocket 长连接 · 国内直连免代理"
-    },
-    {kind: "discord", name: "Discord", supported: true, idLabel: "", secretLabel: "Bot Token", desc: "Gateway · DM / Guild / Thread · Proxy"},
-    {kind: "slack", name: "Slack", supported: true, idLabel: "App-Level Token (xapp-)", secretLabel: "Bot Token (xoxb-)", desc: "Socket Mode · DM / Channel / Thread · Proxy"},
-    {
-      kind: "feishu",
-      name: "飞书",
-      supported: false,
-      idLabel: "App ID",
-      secretLabel: "App Secret",
-      desc: "事件长连接 · 架构已预留"
-    },
-    {
-      kind: "dingtalk",
-      name: "钉钉",
-      supported: false,
-      idLabel: "Client ID",
-      secretLabel: "Client Secret",
-      desc: "Stream 模式 · 架构已预留"
-    }
-  ];
+  const CHANNEL_META = HaroChannels.entries;
 
   const HARNESS_LABELS = {
     antigravity: "Antigravity",
@@ -1133,7 +1090,7 @@
   }
 
   function isSupportedChannelKind(kind) {
-    return ["wecom", "telegram", "kook", "discord", "slack"].includes(kind);
+    return HaroChannels.supported(kind);
   }
 
   function isBotOnline(bot) {
@@ -3685,7 +3642,7 @@
       return;
     }
     const d = channelModalState.draft;
-    const shortLabels = { discord: "Discord", slack: "Slack", wecom: "企业微信", telegram: "Telegram", kook: "KOOK", feishu: "飞书", dingtalk: "钉钉" };
+    const shortLabels = Object.fromEntries(CHANNEL_META.map(function (m) { return [m.kind, m.name]; }));
     const cleanName = String(el("ch-modal-name") ? el("ch-modal-name").value : d.name || "").trim()
       || ((shortLabels[d.channel] || d.channel) + " · " + ((botDraft.name || "").trim() || "新渠道"));
     const isTokenOnly = ["telegram", "kook", "discord"].includes(d.channel);

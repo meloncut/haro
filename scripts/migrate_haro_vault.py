@@ -869,7 +869,7 @@ def align_external_configs(
             "RESTART_LOCK=${DATA_DIR}/haro-restart.lock",
             f'CACHE_DIR="{paths.vault_cache_dir}"\nRESTART_LOCK="${{CACHE_DIR}}/haro-restart.lock"',
         )
-        vault_hub_repo = paths.vault_code_repos_dir / "wecom-digital-employee-rs"
+        vault_hub_repo = paths.vault_code_repos_dir / "haro"
         if vault_hub_repo.is_dir():
             updated = updated.replace(
                 _norm_str(paths.legacy_workspace_dir / "wecom-digital-employee-rs"),
