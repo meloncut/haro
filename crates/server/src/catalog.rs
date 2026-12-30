@@ -615,7 +615,7 @@ fn owner(st: &AppState, q: &Value) -> bool {
         .and_then(|k| st.store.get_session(k))
         .is_some_and(|s| s.trust_tier == TrustTier::Owner)
 }
-/// Unified MCP tool authorization across all 12 `wecom-hub` tools:
+/// Unified MCP tool authorization across all 12 `haro-hub` tools:
 /// - Desktop WebView / explicit local host calls may use `local_access_token`
 /// - Codex orchestrator turns use scoped `codex_owner_token` + active session lease
 /// - Antigravity shared `wecom-hub-mcp` uses `0o600` Unix socket + active per-turn `turn_token` lease bound strictly to `session_key`.
@@ -714,8 +714,8 @@ pub(super) fn authorize_hub_tool(
     false
 }
 
-/// Dual-verified MCP authorization for privileged owner tools (`wecom_find_epics`,
-/// `wecom_get_epic_context`, and `wecom_spawn_task` with `classification`).
+/// Dual-verified MCP authorization for privileged owner tools (`haro_find_epics`,
+/// `haro_get_epic_context`, and `haro_spawn_task` with `classification`).
 pub(super) fn authorize_owner_mcp(
     st: &AppState,
     headers: &HeaderMap,

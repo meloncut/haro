@@ -388,10 +388,11 @@ impl ClaudeCodeHarness {
         prompt_text: &str,
     ) -> Command {
         let mut cmd = crate::build_native_command(bin);
-        cmd.env_remove("WECOM_HUB_TOKEN")
-            .env_remove("WECOM_HUB_URL")
-            .env_remove("WECOM_HUB_MCP_SOCK")
-            .env_remove("WECOM_HUB_TURN_TOKEN")
+        for key in haro_core::hub_env::CREDENTIAL_KEYS { cmd.env_remove(key); }
+        cmd.env_remove("HARO_HUB_TOKEN")
+            .env_remove("HARO_HUB_URL")
+            .env_remove("HARO_HUB_MCP_SOCK")
+            .env_remove("HARO_HUB_TURN_TOKEN")
             .current_dir(&req.workspace_path);
         let ssh_env = haro_core::resolve_active_ssh_env();
         haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());

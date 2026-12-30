@@ -1766,7 +1766,7 @@ impl AppSettings {
                 .then(|| self.antigravity_worker_model.clone())
             });
             self.bots.push(BotProfile {
-                id: "bot-wecom-main".into(),
+                id: if self.has_legacy_flat_bot_config() { "bot-wecom-main" } else { "bot-haro-main" }.into(),
                 name: self.bot_name.clone(),
                 channel: ChannelKind::WeCom,
                 enabled: self.channels.wecom.enabled,

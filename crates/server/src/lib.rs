@@ -177,7 +177,7 @@ impl AppState {
             archive_sync_probe.auto_verify_adapters_if_unset().await;
         });
 
-        // 启动时静默检查并刷新 Antigravity 宿主缓存的 wecom-hub MCP 工具（避免原路径覆盖升级后仍驻留旧进程）
+        // 启动时静默检查并刷新 Antigravity 宿主缓存的 haro-hub MCP 工具（避免原路径覆盖升级后仍驻留旧进程）
         let mcp_registry = self.registry.clone();
         let mcp_store = self.store.clone();
         tokio::spawn(async move {
@@ -374,7 +374,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/bulletins/create", post(create_bulletin))
         .route("/api/bulletins/delete", post(delete_bulletin))
         .route("/api/simulator/send", post(send_simulator))
-        // MCP (wecom-hub) 工具回调路由
+        // MCP (haro-hub) 工具回调路由
         .route("/api/hub/find-epics", post(catalog::find))
         .route("/api/hub/get-epic-context", post(catalog::context))
         .route("/api/hub/spawn-task", post(hub_spawn_task))
@@ -662,7 +662,7 @@ async fn save_bot(State(st): State<AppState>, Json(mut bot): Json<BotProfile>) -
     settings.normalize_bots_preserving_empty();
 
     if bot.id.trim().is_empty() {
-        bot.id = format!("bot-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        bot.id = if settings.bots.is_empty() { "bot-haro-main".into() } else { format!("bot-{}", &Uuid::new_v4().simple().to_string()[..8]) };
     }
     if bot.name.trim().is_empty() {
         bot.name = "未命名机器人".into();

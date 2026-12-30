@@ -8,7 +8,7 @@ use haro_core::{task_status_zh, AppSettings, EventBus, HarnessKind, MemoryStore,
 use haro_harness::{HarnessRegistry, TurnHooks, TurnRequest, TurnRole};
 
 pub fn default_hub_repo_root() -> PathBuf {
-    if let Ok(raw) = std::env::var("WECOM_HUB_REPO_ROOT") {
+    if let Ok(raw) = haro_core::hub_env::var("REPO_ROOT") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(expand_tilde(trimmed));
@@ -1004,7 +1004,7 @@ impl WorkerPool {
                 && let Some(tok) = worker_image_turn_token
             {
                 format!(
-                    "\n\n【本轮发图令牌】若本轮需调用 `wecom_send_image` 向企微发图，请携带 `session_key=\"{}\"` 与最新 `turn_token=\"{tok}\"`。",
+                    "\n\n【本轮发图令牌】若本轮需调用 `haro_send_image` 向企微发图，请携带 `session_key=\"{}\"` 与最新 `turn_token=\"{tok}\"`。",
                     task.created_by_session
                 )
             } else {
@@ -1050,7 +1050,7 @@ impl WorkerPool {
                 .map(|t| format!(" 与 `turn_token=\"{t}\"`"))
                 .unwrap_or_default();
             format!(
-                "\n3. 若任务产出了架构图、截图或预览图需要直接发到企微给用户看，可调用 `wecom-hub` MCP 工具 `wecom_send_image`（传入 `session_key=\"{}\"`{tok_part} 与本机图片绝对路径，支持 PNG/JPG/GIF/WebP，<=10MB）。",
+                "\n3. 若任务产出了架构图、截图或预览图需要直接发到企微给用户看，可调用 `haro-hub` MCP 工具 `haro_send_image`（传入 `session_key=\"{}\"`{tok_part} 与本机图片绝对路径，支持 PNG/JPG/GIF/WebP，<=10MB）。",
                 task.created_by_session
             )
         } else {
@@ -1486,7 +1486,7 @@ impl WorkerPool {
                 default_project: self
                     .resolve_worker_tasks_root(&task, settings)
                     .map(haro_harness::antigravity::default_tasks_project_spec),
-                tags: vec!["wecom-worker".into(), task.task_id.clone()],
+                tags: vec!["haro-worker".into(), task.task_id.clone()],
                 readonly_sandbox,
                 turn_token: None,
                 // 后台干活取消硬超时，完全交给 Harness 自身管理，只保留无进展防卡死超时

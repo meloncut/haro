@@ -212,8 +212,8 @@ impl LocalCliCatalogClassifier {
         let bin = self.resolved_codex_binary()?;
         let uid = Uuid::new_v4().simple().to_string();
         let tmp_dir = std::env::temp_dir();
-        let schema_path = tmp_dir.join(format!("wecom_classify_schema_{uid}.json"));
-        let out_path = tmp_dir.join(format!("wecom_classify_out_{uid}.json"));
+        let schema_path = tmp_dir.join(format!("haro_classify_schema_{uid}.json"));
+        let out_path = tmp_dir.join(format!("haro_classify_out_{uid}.json"));
         let _cleanup = TempFileCleanup(vec![schema_path.clone(), out_path.clone()]);
 
         if std::fs::write(&schema_path, CLASSIFY_SCHEMA_JSON).is_err() {

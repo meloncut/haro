@@ -131,7 +131,7 @@ class SmoothRestartHaroTests(unittest.TestCase):
             finally:
                 srv.close()
 
-    def test_parse_wecom_desktop_comm_lines_ignores_wrappers_and_self(self) -> None:
+    def test_parse_haro_desktop_comm_lines_ignores_wrappers_and_self(self) -> None:
         sample = "\n".join(
             [
                 "101 /Applications/Haro.app/Contents/MacOS/wecom-desktop",
@@ -142,11 +142,11 @@ class SmoothRestartHaroTests(unittest.TestCase):
             ]
         )
         self.assertEqual(
-            srh.parse_wecom_desktop_comm_lines(sample, self_pid=106),
+            srh.parse_haro_desktop_comm_lines(sample, self_pid=106),
             [101, 102],
         )
         self.assertEqual(
-            srh.parse_wecom_desktop_comm_lines(sample, self_pid=None),
+            srh.parse_haro_desktop_comm_lines(sample, self_pid=None),
             [101, 102, 106],
         )
 
@@ -208,7 +208,7 @@ class SmoothRestartHaroTests(unittest.TestCase):
         for key in srh.STALE_LS_ENV_KEYS:
             self.assertNotIn(key, cleaned_dead_ls)
 
-    def test_find_wecom_desktop_pids_drops_exited_and_probe_pids(self) -> None:
+    def test_find_haro_desktop_pids_drops_exited_and_probe_pids(self) -> None:
         ps_all = (
             "101 /Applications/Haro.app/Contents/MacOS/wecom-desktop\n"
             "102 /Applications/Haro.app/Contents/MacOS/wecom-desktop\n"
@@ -219,14 +219,14 @@ class SmoothRestartHaroTests(unittest.TestCase):
             102: "/Applications/Haro.app/Contents/MacOS/wecom-desktop --probe-running",
             103: None,  # 模拟探针进程在两次 ps 调用间已退出
         }
-        live_main = srh.find_wecom_desktop_pids(
+        live_main = srh.find_haro_desktop_pids(
             include_probes=False,
             read_all_comms_fn=lambda: ps_all,
             read_pid_args_fn=lambda pid: args_map.get(pid),
         )
         self.assertEqual(live_main, [101])
 
-        live_all = srh.find_wecom_desktop_pids(
+        live_all = srh.find_haro_desktop_pids(
             include_probes=True,
             read_all_comms_fn=lambda: ps_all,
             read_pid_args_fn=lambda pid: args_map.get(pid),

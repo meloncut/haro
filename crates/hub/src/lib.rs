@@ -153,7 +153,7 @@ mod tests {
         custom_harnesses: Vec<Arc<dyn Harness>>,
     ) -> (Orchestrator, Arc<Store>, Arc<MemoryStore>, WorkerPool, std::path::PathBuf) {
         let tmp = std::env::temp_dir().join(format!(
-            "wecom-rs-test-{}",
+            "haro-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -311,14 +311,14 @@ mod tests {
             media_meta: None,
         }];
 
-        // 首轮提示词必须包含 MCP 工具（含 wecom_record_lesson 与 wecom_send_image）
+        // 首轮提示词必须包含 MCP 工具（含 haro_record_lesson 与 haro_send_image）
         let (first_prompt, first_hash) = orch.build_prompt(&bot, &owner_sess, &sample_msg);
-        assert!(first_prompt.contains("wecom_record_lesson"));
-        assert!(first_prompt.contains("wecom_spawn_task"));
-        assert!(first_prompt.contains("wecom_request_approval"));
-        assert!(first_prompt.contains("wecom_send_image"));
+        assert!(first_prompt.contains("haro_record_lesson"));
+        assert!(first_prompt.contains("haro_spawn_task"));
+        assert!(first_prompt.contains("haro_request_approval"));
+        assert!(first_prompt.contains("haro_send_image"));
 
-        // 外部客户窗口提示词不应宣传 wecom_send_image
+        // 外部客户窗口提示词不应宣传 haro_send_image
         let ext_sess = store
             .ensure_session(
                 "dm:ext_prompt_check",
@@ -329,7 +329,7 @@ mod tests {
             )
             .unwrap();
         let (ext_prompt, _) = orch.build_prompt(&bot, &ext_sess, &sample_msg);
-        assert!(!ext_prompt.contains("wecom_send_image"));
+        assert!(!ext_prompt.contains("haro_send_image"));
 
         // 模拟老会话已有 harness_session_id 与已同步的 hash
         store.update_session("dm:mafty", None, None, Some(Some("agy:old-conv")));
@@ -393,7 +393,7 @@ mod tests {
         let internal_prompt = workers.build_worker_prompt(&internal_task, "排查接口", false);
         assert!(internal_prompt.contains("排查问题时优先确认复现步骤"));
         assert!(!internal_prompt.contains("回答必须先说影响范围"));
-        assert!(internal_prompt.contains("wecom_send_image"));
+        assert!(internal_prompt.contains("haro_send_image"));
         assert!(internal_prompt.contains("group:rd"));
 
         let owner_task = Task {
@@ -881,7 +881,7 @@ mod tests {
             .create_task(
                 "T-concurrent-1",
                 "接通发图能力",
-                "接入 wecom_send_image",
+                "接入 haro_send_image",
                 "owner_only",
                 HarnessKind::Antigravity,
                 &tmp.to_string_lossy(),
@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(relayed.len(), 1);
         assert!(!relayed[0].content.contains("后台任务兜底播报"));
 
-        // 场景二：总管在代汇报轮次直接调用 wecom_send_image 并输出 NO_REPLY，应仅发图而不触发文字兜底
+        // 场景二：总管在代汇报轮次直接调用 haro_send_image 并输出 NO_REPLY，应仅发图而不触发文字兜底
         let task_dir2 = tmp.join("tasks/T-relay-2-img");
         std::fs::create_dir_all(&task_dir2).unwrap();
         let img2 = task_dir2.join("haro-pixel-send-only.png");
@@ -2060,7 +2060,7 @@ mod tests {
             );
         }
 
-        // 2. 派发后台任务并等待其记录 worker_session_id，随后调用 wecom_cancel_task 必须同步向底层发送 cancel_session
+        // 2. 派发后台任务并等待其记录 worker_session_id，随后调用 haro_cancel_task 必须同步向底层发送 cancel_session
         let spawned = orch
             .tool_spawn_task("dm:mafty", "长时间排查任务", "执行检查", Some("antigravity"), None)
             .unwrap();
@@ -2484,7 +2484,7 @@ mod tests {
 
         for leaked_check in [&reqs[2].prompt, &reqs[3].prompt] {
             assert!(!leaked_check.contains("派单分类五项颗粒度标尺"));
-            assert!(!leaked_check.contains("wecom_find_epics"));
+            assert!(!leaked_check.contains("haro_find_epics"));
             assert!(!leaked_check.contains("theme-haro"));
         }
 
@@ -3747,7 +3747,7 @@ mod tests {
     #[tokio::test]
     async fn simulator_works_without_placeholder_owners_and_notify_skips_sim_ids() {
         let dir = std::env::temp_dir().join(format!(
-            "wecom-hub-sim-clean-{}",
+            "haro-hub-sim-clean-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();

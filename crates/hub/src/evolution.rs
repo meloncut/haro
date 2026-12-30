@@ -358,8 +358,8 @@ impl LocalCliDistiller {
         let bin = self.resolved_codex_binary()?;
         let uid = Uuid::new_v4().simple().to_string();
         let tmp_dir = std::env::temp_dir();
-        let schema_path = tmp_dir.join(format!("wecom_evo_schema_{uid}.json"));
-        let out_path = tmp_dir.join(format!("wecom_evo_out_{uid}.json"));
+        let schema_path = tmp_dir.join(format!("haro_evo_schema_{uid}.json"));
+        let out_path = tmp_dir.join(format!("haro_evo_out_{uid}.json"));
         let _cleanup = TempCleanup(vec![schema_path.clone(), out_path.clone()]);
 
         if std::fs::write(&schema_path, schema_json).is_err() {
@@ -1204,7 +1204,7 @@ impl EvolutionEngine {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         let mut skill_name = normalize_skill_name(raw_name);
         if validate_skill_name(&skill_name).is_err() {
-            skill_name = format!("wecom-skill-{suffix}");
+            skill_name = format!("haro-skill-{suffix}");
         }
         if self.store.has_pending_skill_named(&skill_name) {
             info!("已有同名待审核技能草稿 `{skill_name}`，跳过重复创建");
@@ -1597,7 +1597,7 @@ mod tests {
     }
 
     fn setup_evo(distiller: Arc<dyn SkillDistiller>) -> (EvolutionEngine, Arc<Store>, Arc<MemoryStore>, PathBuf) {
-        let tmp = std::env::temp_dir().join(format!("wecom-evo-test-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("haro-evo-test-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let store = Arc::new(Store::open(&tmp.join("state.db")).unwrap());
         let memory = Arc::new(MemoryStore::new(tmp.join("MEMORY.md"), tmp.join("skills")));
@@ -1912,10 +1912,10 @@ PY
 
     #[test]
     fn normalize_distilled_epic_summary_enforces_four_sections_and_1000_chars() {
-        let fenced = "```markdown\n【已敲定决议】采用双层架构内层方案\n【涉及仓库/关键文件】wecom-digital-employee-rs (evolution.rs)\n【待推进/未决项】回填存量史诗\n```";
+        let fenced = "```markdown\n【已敲定决议】采用双层架构内层方案\n【涉及仓库/关键文件】haro (evolution.rs)\n【待推进/未决项】回填存量史诗\n```";
         let norm = normalize_distilled_epic_summary(fenced).unwrap();
         assert!(norm.contains("【已敲定决议】采用双层架构内层方案"));
-        assert!(norm.contains("【涉及仓库/关键文件】wecom-digital-employee-rs (evolution.rs)"));
+        assert!(norm.contains("【涉及仓库/关键文件】haro (evolution.rs)"));
         assert!(norm.contains("【踩坑与避雷】无"));
         assert!(norm.contains("【待推进/未决项】回填存量史诗"));
         assert!(norm.chars().count() <= 1000);
@@ -2064,13 +2064,13 @@ PY
                 }
                 // 第二轮重试已拿到最新并发总结，合并两者
                 Ok(Some(format!(
-                    "【已敲定决议】合并并发任务A与{}决议\n【涉及仓库/关键文件】crmapi, wecom-digital-employee-rs\n【踩坑与避雷】无\n【待推进/未决项】无",
+                    "【已敲定决议】合并并发任务A与{}决议\n【涉及仓库/关键文件】crmapi, haro\n【踩坑与避雷】无\n【待推进/未决项】无",
                     req.task_ref
                 )))
             }
         }
 
-        let tmp = std::env::temp_dir().join(format!("wecom-evo-epic-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("haro-evo-epic-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let store = Arc::new(Store::open(&tmp.join("state.db")).unwrap());
         let memory = Arc::new(MemoryStore::new(tmp.join("MEMORY.md"), tmp.join("skills")));

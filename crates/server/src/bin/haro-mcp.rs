@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use haro_core::mcp_schema::{endpoint_for, tools_schema};
 
 fn hub_base_url() -> String {
-    std::env::var("WECOM_HUB_URL")
+    haro_core::hub_env::var("URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8787".into())
         .trim_end_matches('/')
         .to_string()
@@ -27,7 +27,7 @@ fn resolve_mcp_socket_path_in(
 }
 
 fn default_mcp_socket_path() -> PathBuf {
-    let explicit = std::env::var("WECOM_HUB_MCP_SOCK").ok();
+    let explicit = haro_core::hub_env::var("MCP_SOCK").ok();
     let home = haro_core::host_home_dir();
     let vault_env = haro_core::VAULT_ENV_KEYS
         .iter()
@@ -166,7 +166,7 @@ async fn send_hub_call(clients: &mut HubClients, path: &str, args: &Value, targe
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            std::env::var("WECOM_HUB_TURN_TOKEN")
+            haro_core::hub_env::var("TURN_TOKEN")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -284,7 +284,7 @@ async fn main() {
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": { "tools": {} },
-                        "serverInfo": { "name": "wecom-hub-rs", "version": "0.1.0" }
+                        "serverInfo": { "name": "haro-hub", "version": "0.1.0" }
                     }
                 }),
             ),
@@ -303,9 +303,9 @@ async fn main() {
                 let res = match endpoint_for(name) {
                     Some(path) => {
                         let target = select_hub_target(
-                            std::env::var("WECOM_HUB_TOKEN").ok().as_deref(),
-                            std::env::var("WECOM_HUB_URL").ok().as_deref(),
-                            std::env::var("WECOM_HUB_MCP_SOCK").ok().as_deref(),
+                            haro_core::hub_env::var("TOKEN").ok().as_deref(),
+                            haro_core::hub_env::var("URL").ok().as_deref(),
+                            haro_core::hub_env::var("MCP_SOCK").ok().as_deref(),
                             default_mcp_socket_path(),
                         );
                         send_hub_call(&mut clients, path, &args, target).await
@@ -358,10 +358,10 @@ mod tests {
 
         let send_img = tools
             .iter()
-            .find(|t| t.get("name").and_then(Value::as_str) == Some("wecom_send_image"))
-            .expect("wecom_send_image must exist in MCP schema");
+            .find(|t| t.get("name").and_then(Value::as_str) == Some("haro_send_image"))
+            .expect("haro_send_image must exist in MCP schema");
 
-        assert_eq!(endpoint_for("wecom_send_image"), Some("/api/hub/send-image"));
+        assert_eq!(endpoint_for("haro_send_image"), Some("/api/hub/send-image"));
         let required: Vec<&str> = send_img
             .pointer("/inputSchema/required")
             .and_then(Value::as_array)

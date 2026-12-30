@@ -21,9 +21,9 @@ pub fn codex_binary_path() -> Option<PathBuf> {
     ])
 }
 
-/// Locates `haro-mcp` (or legacy `wecom-hub-mcp`) alongside the current binary, in `WECOM_HUB_MCP_BIN`, or in Haro.app / PATH.
+/// Locates `haro-mcp` (or legacy `wecom-hub-mcp`) alongside the current binary, in `HARO_HUB_MCP_BIN`, or in Haro.app / PATH.
 pub fn haro_hub_mcp_binary_path() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("WECOM_HUB_MCP_BIN") {
+    if let Ok(explicit) = haro_core::hub_env::var("MCP_BIN") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
@@ -411,10 +411,11 @@ impl CodexHarness {
         mcp_bin: Option<&Path>,
     ) -> Command {
         let mut cmd = crate::build_native_command(bin);
-        cmd.env_remove("WECOM_HUB_TOKEN");
-        cmd.env_remove("WECOM_HUB_URL");
-        cmd.env_remove("WECOM_HUB_MCP_SOCK");
-        cmd.env_remove("WECOM_HUB_TURN_TOKEN");
+        for key in haro_core::hub_env::CREDENTIAL_KEYS { cmd.env_remove(key); }
+        cmd.env_remove("HARO_HUB_TOKEN");
+        cmd.env_remove("HARO_HUB_URL");
+        cmd.env_remove("HARO_HUB_MCP_SOCK");
+        cmd.env_remove("HARO_HUB_TURN_TOKEN");
         let ssh_env = haro_core::resolve_active_ssh_env();
         haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         let is_hub_orchestrator = req.role == TurnRole::Orchestrator
@@ -423,9 +424,9 @@ impl CodexHarness {
                 .iter()
                 .any(|tag| tag == "haro-owner-access" || tag == "haro-hub-access");
         if is_hub_orchestrator && let Some(token) = &self.token {
-            cmd.env("WECOM_HUB_TOKEN", token.as_str());
+            cmd.env("HARO_HUB_TOKEN", token.as_str());
             if let Some(url) = self.hub_url.read().unwrap().as_deref() {
-                cmd.env("WECOM_HUB_URL", url);
+                cmd.env("HARO_HUB_URL", url);
             }
             if let Some(turn_tok) = req
                 .turn_token
@@ -433,19 +434,21 @@ impl CodexHarness {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                cmd.env("WECOM_HUB_TURN_TOKEN", turn_tok);
+                cmd.env("HARO_HUB_TURN_TOKEN", turn_tok);
             }
             if let Some(mcp_path) = mcp_bin
                 && let Ok(quoted) = serde_json::to_string(&mcp_path.to_string_lossy().to_string())
             {
                 cmd.arg("-c")
-                    .arg(format!("mcp_servers.wecom-hub.command={quoted}"))
+                    .arg("mcp_servers.wecom-hub.enabled=false")
                     .arg("-c")
-                    .arg(r#"mcp_servers.wecom-hub.env_vars=["WECOM_HUB_TOKEN","WECOM_HUB_URL","WECOM_HUB_TURN_TOKEN"]"#)
-                    // exec 无人值守无法人工审批；仅对 wecom-hub 这一个服务自动放行工具调用。
-                    // 沙箱仍为 read-only，高危动作由中枢服务端租约与 wecom_request_approval 把关。
+                    .arg(format!("mcp_servers.haro-hub.command={quoted}"))
                     .arg("-c")
-                    .arg(r#"mcp_servers.wecom-hub.default_tools_approval_mode="approve""#);
+                    .arg(r#"mcp_servers.haro-hub.env_vars=["HARO_HUB_TOKEN","HARO_HUB_URL","HARO_HUB_TURN_TOKEN"]"#)
+                    // exec 无人值守无法人工审批；仅对 haro-hub 这一个服务自动放行工具调用。
+                    // 沙箱仍为 read-only，高危动作由中枢服务端租约与 haro_request_approval 把关。
+                    .arg("-c")
+                    .arg(r#"mcp_servers.haro-hub.default_tools_approval_mode="approve""#);
             }
         }
         let enforce_readonly = req.role == TurnRole::Orchestrator || req.readonly_sandbox;
@@ -492,6 +495,7 @@ impl CodexHarness {
         codex_home: &Path,
     ) -> Option<CodexModelCatalog> {
         let mut cmd = crate::build_native_command(bin);
+        for key in haro_core::hub_env::CREDENTIAL_KEYS { cmd.env_remove(key); }
         cmd.arg("app-server")
             .arg("--listen")
             .arg("stdio://")
@@ -1157,7 +1161,7 @@ mod tests {
         let harness = CodexHarness::new();
         for sid in [None, Some("thread-123")] {
             for readonly in [false, true] {
-                let mut req = sample_req(TurnRole::Worker, vec!["wecom-worker".into()]);
+                let mut req = sample_req(TurnRole::Worker, vec!["haro-worker".into()]);
                 req.readonly_sandbox = readonly;
                 let cmd = harness.configure_command(Path::new("codex"), &req, sid, "test", None);
                 let args: Vec<_> = cmd.as_std().get_args().collect();
@@ -1205,7 +1209,7 @@ mod tests {
 
     #[test]
     fn hub_orchestrator_auto_approves_only_haro_hub_for_new_and_resume() {
-        const APPROVE: &str = r#"mcp_servers.wecom-hub.default_tools_approval_mode="approve""#;
+        const APPROVE: &str = r#"mcp_servers.haro-hub.default_tools_approval_mode="approve""#;
         let harness = CodexHarness::with_access_token_and_url(
             std::sync::Arc::new("codex-secret".into()),
             Some("http://127.0.0.1:8787".into()),
@@ -1258,15 +1262,15 @@ mod tests {
         );
         let owner_std = owner_cmd.as_std();
         let owner_envs: Vec<_> = owner_std.get_envs().collect();
-        assert!(owner_envs.contains(&(OsStr::new("WECOM_HUB_TOKEN"), Some(OsStr::new("codex-secret")))));
-        assert!(owner_envs.contains(&(OsStr::new("WECOM_HUB_URL"), Some(OsStr::new("http://127.0.0.1:8787")))));
-        assert!(owner_envs.contains(&(OsStr::new("WECOM_HUB_MCP_SOCK"), None)));
+        assert!(owner_envs.contains(&(OsStr::new("HARO_HUB_TOKEN"), Some(OsStr::new("codex-secret")))));
+        assert!(owner_envs.contains(&(OsStr::new("HARO_HUB_URL"), Some(OsStr::new("http://127.0.0.1:8787")))));
+        assert!(owner_envs.contains(&(OsStr::new("HARO_HUB_MCP_SOCK"), None)));
         let args: Vec<_> = owner_std
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
-        assert!(args.iter().any(|a| a.contains("mcp_servers.wecom-hub.command=")));
-        assert!(args.iter().any(|a| a.contains("WECOM_HUB_TOKEN")));
+        assert!(args.iter().any(|a| a.contains("mcp_servers.haro-hub.command=")));
+        assert!(args.iter().any(|a| a.contains("HARO_HUB_TOKEN")));
 
         // Even if a worker somehow got tagged, worker role never receives owner credentials.
         let worker_req = sample_req(TurnRole::Worker, vec!["haro-owner-access".into()]);
@@ -1278,15 +1282,15 @@ mod tests {
             Some(mcp_bin),
         );
         let worker_envs: Vec<_> = worker_cmd.as_std().get_envs().collect();
-        assert!(worker_envs.contains(&(OsStr::new("WECOM_HUB_TOKEN"), None)));
-        assert!(worker_envs.contains(&(OsStr::new("WECOM_HUB_URL"), None)));
-        assert!(worker_envs.contains(&(OsStr::new("WECOM_HUB_MCP_SOCK"), None)));
+        assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_TOKEN"), None)));
+        assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_URL"), None)));
+        assert!(worker_envs.contains(&(OsStr::new("HARO_HUB_MCP_SOCK"), None)));
         let worker_args: Vec<_> = worker_cmd
             .as_std()
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
-        assert!(!worker_args.iter().any(|a| a.contains("WECOM_HUB_TOKEN")));
+        assert!(!worker_args.iter().any(|a| a.contains("HARO_HUB_TOKEN")));
     }
 
     #[tokio::test]

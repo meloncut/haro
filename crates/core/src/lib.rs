@@ -1,3 +1,4 @@
+pub mod hub_env;
 pub mod catalog;
 pub mod config;
 pub mod group_chat;

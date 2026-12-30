@@ -469,7 +469,7 @@
     }
     const bots = (settings && Array.isArray(settings.bots) && settings.bots) || [];
     if (bots.length === 0) {
-      return botId === "bot-wecom-main";
+      return botId === "bot-haro-main" || botId === "bot-wecom-main";
     }
     const primary =
       bots.find(function (b) { return b && b.channel === "wecom" && b.enabled; }) ||

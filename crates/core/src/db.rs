@@ -869,6 +869,7 @@ impl Store {
                 .unwrap_or(false);
             if has_real_history {
                 settings.ensure_bots();
+                settings.bots[0].id = "bot-wecom-main".into();
             }
         }
         settings

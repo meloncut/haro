@@ -1439,7 +1439,8 @@ impl AntigravityHarness {
         let raw = std::fs::read_to_string(&config_path).ok()?;
         let parsed: Value = serde_json::from_str(&raw).ok()?;
         let cmd = parsed
-            .pointer("/mcpServers/wecom-hub/command")
+            .pointer("/mcpServers/haro-hub/command")
+            .or_else(|| parsed.pointer("/mcpServers/wecom-hub/command"))
             .and_then(Value::as_str)?
             .trim();
         if cmd.is_empty() {
@@ -1469,7 +1470,7 @@ impl AntigravityHarness {
             .map_err(|e| anyhow!("GetMcpServerStates failed: {}", e.message))?;
         Ok(haro_core::mcp_schema::is_live_mcp_server_fresh(
             &states,
-            "wecom-hub",
+            "haro-hub",
             expected_cmd,
             required_tools,
         ))
@@ -1905,7 +1906,8 @@ impl AntigravityHarness {
         };
         cmd.env_clear();
         cmd.envs(cleaned);
-        cmd.env_remove("WECOM_HUB_TOKEN");
+        for key in haro_core::hub_env::CREDENTIAL_KEYS { cmd.env_remove(key); }
+        cmd.env_remove("HARO_HUB_TOKEN");
         let ssh_env = haro_core::resolve_active_ssh_env();
         haro_core::apply_ssh_env_to_tokio_command(&mut cmd, ssh_env.as_ref());
         if let Some(pid) = explicit_project_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2873,7 +2875,7 @@ impl Harness for AntigravityHarness {
                 Ok(true) => return true,
                 Ok(false) => {}
                 Err(err) => {
-                    warn!(%err, expected_sig, "检查 Antigravity wecom-hub MCP 状态失败");
+                    warn!(%err, expected_sig, "检查 Antigravity haro-hub MCP 状态失败");
                     return false;
                 }
             }
@@ -2890,13 +2892,13 @@ impl Harness for AntigravityHarness {
         tracing::info!(
             expected_sig,
             force_refresh = need_force,
-            "检测到 Antigravity wecom-hub MCP 需要刷新或重载，正在触发热刷新"
+            "检测到 Antigravity haro-hub MCP 需要刷新或重载，正在触发热刷新"
         );
         if let Err(err) = self
             .rpc_service(
                 "exa.language_server_pb.LanguageServerService",
                 "RefreshMcpServers",
-                json!({ "serverName": "wecom-hub", "shallow": false }),
+                json!({ "serverName": "haro-hub", "shallow": false }),
                 Duration::from_secs(10),
             )
             .await
@@ -2915,17 +2917,17 @@ impl Harness for AntigravityHarness {
                 Ok(true) => {
                     self.mcp_refresh_state.lock().unwrap().refreshed_sig =
                         Some(expected_sig.to_string());
-                    tracing::info!(expected_sig, "Antigravity wecom-hub MCP 工具热刷新完成");
+                    tracing::info!(expected_sig, "Antigravity haro-hub MCP 工具热刷新完成");
                     return true;
                 }
                 Ok(false) => continue,
                 Err(err) => {
-                    warn!(%err, "刷新后复核 Antigravity wecom-hub MCP 状态失败");
+                    warn!(%err, "刷新后复核 Antigravity haro-hub MCP 状态失败");
                     return false;
                 }
             }
         }
-        warn!(expected_sig, "Antigravity wecom-hub MCP 刷新后仍未包含期望工具或新路径");
+        warn!(expected_sig, "Antigravity haro-hub MCP 刷新后仍未包含期望工具或新路径");
         false
     }
 
@@ -5063,7 +5065,7 @@ mod tests {
             &mcp_cfg,
             json!({
                 "mcpServers": {
-                    "wecom-hub": {
+                    "haro-hub": {
                         "command": "/Applications/Haro.app/Contents/MacOS/wecom-hub-mcp",
                         "args": []
                     }
@@ -5076,12 +5078,12 @@ mod tests {
         let stale_states = json!({
             "states": [{
                 "spec": {
-                    "serverName": "wecom-hub",
+                    "serverName": "haro-hub",
                     "command": "/old/target/release/wecom-hub-mcp"
                 },
                 "status": "MCP_SERVER_STATUS_READY",
                 "tools": [
-                    { "name": "wecom_spawn_task" }
+                    { "name": "haro_spawn_task" }
                 ]
             }]
         });
@@ -5099,7 +5101,7 @@ mod tests {
         let fresh_states = json!({
             "states": [{
                 "spec": {
-                    "serverName": "wecom-hub",
+                    "serverName": "haro-hub",
                     "command": "/Applications/Haro.app/Contents/MacOS/wecom-hub-mcp"
                 },
                 "status": "MCP_SERVER_STATUS_READY",
@@ -5136,7 +5138,7 @@ mod tests {
                 .find(|(name, _)| name == "RefreshMcpServers")
                 .unwrap()
                 .1;
-            assert_eq!(refresh_body["serverName"], "wecom-hub");
+            assert_eq!(refresh_body["serverName"], "haro-hub");
             assert_eq!(refresh_body["shallow"], false);
         }
 
@@ -5175,7 +5177,7 @@ mod tests {
         *ls_state.mcp_states.lock().unwrap() = json!({
             "states": [{
                 "spec": {
-                    "serverName": "wecom-hub",
+                    "serverName": "haro-hub",
                     "command": "/Applications/Haro.app/Contents/MacOS/wecom-hub-mcp"
                 },
                 "status": "MCP_SERVER_STATUS_READY",

@@ -124,7 +124,7 @@ def load_port_from_db(db_path: Path, default_port: int = DEFAULT_PORT) -> int:
     return default_port
 
 
-def parse_wecom_desktop_comm_lines(
+def parse_haro_desktop_comm_lines(
     ps_comm_output: str,
     self_pid: int | None = None,
 ) -> list[int]:
@@ -141,7 +141,7 @@ def parse_wecom_desktop_comm_lines(
         if self_pid is not None and pid == self_pid:
             continue
         exe_path = parts[1].strip()
-        if Path(exe_path).name == "wecom-desktop":
+        if Path(exe_path).name in ("haro-desktop", "Haro", "Haro.exe", "wecom-desktop"):
             pids.add(pid)
     return sorted(pids)
 
@@ -153,7 +153,7 @@ def _default_read_pid_args(pid: int) -> str | None:
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        if Path(comm).name != "wecom-desktop":
+        if Path(comm).name not in ("haro-desktop", "Haro", "Haro.exe", "wecom-desktop"):
             return None
         return subprocess.check_output(
             ["ps", "-p", str(pid), "-o", "args="],
@@ -164,7 +164,7 @@ def _default_read_pid_args(pid: int) -> str | None:
         return None
 
 
-def is_live_wecom_desktop_pid(
+def is_live_haro_desktop_pid(
     pid: int,
     *,
     include_probes: bool = False,
@@ -180,7 +180,7 @@ def is_live_wecom_desktop_pid(
     return True
 
 
-def find_wecom_desktop_pids(
+def find_haro_desktop_pids(
     include_probes: bool = False,
     read_all_comms_fn=None,
     read_pid_args_fn=None,
@@ -196,11 +196,11 @@ def find_wecom_desktop_pids(
             return []
     else:
         out = read_all_comms_fn()
-    candidates = parse_wecom_desktop_comm_lines(out, self_pid=os.getpid())
+    candidates = parse_haro_desktop_comm_lines(out, self_pid=os.getpid())
     return [
         pid
         for pid in candidates
-        if is_live_wecom_desktop_pid(
+        if is_live_haro_desktop_pid(
             pid,
             include_probes=include_probes,
             read_pid_args_fn=read_pid_args_fn,
@@ -233,7 +233,7 @@ def find_haro_port_listener_pids(port: int) -> list[int]:
             ).strip()
         except subprocess.CalledProcessError:
             comm = ""
-        if parse_wecom_desktop_comm_lines(f"{pid} {comm}", self_pid=os.getpid()):
+        if parse_haro_desktop_comm_lines(f"{pid} {comm}", self_pid=os.getpid()):
             pids.append(pid)
     return pids
 
@@ -380,7 +380,7 @@ def wait_until_stopped_and_released(
     port: int,
     timeout_sec: float,
     poll_sec: float = 0.2,
-    find_pids_fn=find_wecom_desktop_pids,
+    find_pids_fn=find_haro_desktop_pids,
     is_pid_alive_fn=is_pid_alive,
     is_lock_free_fn=is_lock_free,
     is_port_free_fn=is_tcp_port_free,
@@ -616,7 +616,7 @@ def smooth_restart(
     grace_sleep_sec: float,
     max_wait_sec: float,
     log,
-    find_pids_fn=find_wecom_desktop_pids,
+    find_pids_fn=find_haro_desktop_pids,
     find_port_pids_fn=find_haro_port_listener_pids,
     is_pid_alive_fn=is_pid_alive,
     is_lock_free_fn=is_lock_free,

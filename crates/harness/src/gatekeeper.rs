@@ -23,12 +23,13 @@ fn command(kind: HarnessKind, bin: &Path, model: &str) -> Result<Command> {
         "门卫模型名无效"
     );
     let mut cmd = crate::build_native_command(bin);
+        for key in haro_core::hub_env::CREDENTIAL_KEYS { cmd.env_remove(key); }
     cmd.current_dir(std::env::temp_dir());
     for key in [
-        "WECOM_HUB_TOKEN",
-        "WECOM_HUB_URL",
-        "WECOM_HUB_MCP_SOCK",
-        "WECOM_HUB_TURN_TOKEN",
+        "HARO_HUB_TOKEN",
+        "HARO_HUB_URL",
+        "HARO_HUB_MCP_SOCK",
+        "HARO_HUB_TURN_TOKEN",
         "ANTIGRAVITY_CONVERSATION_ID",
         "ANTIGRAVITY_PROJECT_ID",
         "CLAUDECODE",

@@ -123,7 +123,7 @@ pub trait Harness: Send + Sync {
     async fn cancel_session(&self, _session_id: &str) -> Result<()> {
         Ok(())
     }
-    /// 确认引擎所持有的 `wecom-hub` MCP 工具定义已处于当前代次；默认返回 false（仅长期驻留会话引擎覆写为向运行态核验并刷新）。
+    /// 确认引擎所持有的 `haro-hub` MCP 工具定义已处于当前代次；默认返回 false（仅长期驻留会话引擎覆写为向运行态核验并刷新）。
     async fn ensure_mcp_tools_fresh(
         &self,
         _expected_sig: &str,
