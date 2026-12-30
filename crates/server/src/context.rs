@@ -41,7 +41,10 @@ pub(crate) fn router(st: AppState) -> Router<AppState> {
 }
 async fn projects(State(st): State<AppState>) -> Json<Value> {
     map_tool_result((|| -> anyhow::Result<Value> {
-        st.store.sync_context_themes()?;
+        // A routing backfill problem must not hide the owner's memories.
+        if let Err(e) = st.store.sync_context_themes() {
+            tracing::warn!("话题项目同步失败，展示现有项目：{e}");
+        }
         let projects = st.store.context_project_summaries()?;
         Ok(json!({"projects":projects}))
     })())
@@ -415,9 +418,35 @@ pub(crate) async fn hub_review(
     {
         return err(403, "仅限主人私聊使用本轮主人凭证确认记忆");
     }
+    // The decision must come from a card shown in this bot/session and from the owner's own
+    // words in this turn. A valid owner token alone never lets the AI approve on its own.
+    let turn = st
+        .orchestrator
+        .session_turn_leases()
+        .lock()
+        .unwrap()
+        .get(q.session_key.trim())
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|l| {
+                    l.token == q.owner_turn_token.trim() && l.allow_owner_tools && !l.image_only
+                })
+                .map(|l| (l.bot_id.clone(), l.owner_turn_text.clone()))
+        });
+    let Some((Some(bot_id), Some(owner_text))) = turn else {
+        return err(403, "只能确认本轮已展示给主人、且主人明确表态的记忆");
+    };
     map_tool_result(
         st.store
-            .review_context_memory(&q.id, q.expected_rev, q.accept, q.supersedes_rev)
+            .review_shown_memory(
+                &format!("bot:{bot_id}:{}", q.session_key.trim()),
+                &owner_text,
+                &q.id,
+                q.expected_rev,
+                q.accept,
+                q.supersedes_rev,
+            )
             .map(|_| json!({"reviewed":true})),
     )
 }

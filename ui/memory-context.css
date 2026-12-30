@@ -3,8 +3,18 @@
   padding: 8px 24px 32px;
   gap: 0;
 }
-#context-legacy-compat {
-  display: none !important;
+.context-legacy > summary span {
+  color: var(--text-secondary, #747b83);
+  font-size: 12px;
+  margin-left: 8px;
+}
+.context-legacy .mem-page-title,
+.context-legacy .mem-page-sub {
+  display: none;
+}
+.context-legacy .mem-page-header {
+  justify-content: flex-end;
+  margin: 8px 0;
 }
 .context-page-heading {
   display: flex;

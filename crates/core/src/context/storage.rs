@@ -164,6 +164,7 @@ impl Store {
     }
     /// Longest component-prefix match; sibling directories never share a project implicitly.
     /// Linked Git worktrees resolve to the common repository's project.
+    /// File-system probing happens outside the database lock; only the final insert is transactional.
     pub fn resolve_context_project(&self, cwd: &Path) -> Result<ProjectScope> {
         let cwd = canonical_dir(cwd)?;
         let local_root = workspace_git_root(&cwd);
@@ -173,33 +174,40 @@ impl Store {
         } else {
             path_key(&cwd)
         };
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let repos=tx.prepare("SELECT r.id,r.project_id,r.path,r.rev,p.name,p.rev FROM project_repos r JOIN projects p ON p.id=r.project_id ORDER BY length(r.path) DESC,r.path")?
-            .query_map([], |r| Ok((ProjectRepo{id:r.get(0)?,project_id:r.get(1)?,path:r.get(2)?,rev:r.get(3)?},r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // A nested git repository gets its own project unless explicitly bound.
         let git_root = common_root.as_deref().map(path_key);
-        for (repo, name, rev) in repos {
-            if Path::new(&key).starts_with(&repo.path)
-                && git_root
-                    .as_ref()
-                    .is_none_or(|g| !Path::new(g).starts_with(&repo.path) || g == &repo.path)
-            {
-                let project = Project {
-                    id: repo.project_id.clone(),
-                    name,
-                    rev,
-                };
-                return Ok(ProjectScope { project, repo });
+        let find_bound = |conn: &rusqlite::Connection| -> Result<Option<ProjectScope>> {
+            let repos=conn.prepare("SELECT r.id,r.project_id,r.path,r.rev,p.name,p.rev FROM project_repos r JOIN projects p ON p.id=r.project_id ORDER BY length(r.path) DESC,r.path")?
+                .query_map([], |r| Ok((ProjectRepo{id:r.get(0)?,project_id:r.get(1)?,path:r.get(2)?,rev:r.get(3)?},r.get::<_,String>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (repo, name, rev) in repos {
+                if Path::new(&key).starts_with(&repo.path)
+                    && git_root
+                        .as_ref()
+                        .is_none_or(|g| !Path::new(g).starts_with(&repo.path) || g == &repo.path)
+                {
+                    let project = Project {
+                        id: repo.project_id.clone(),
+                        name,
+                        rev,
+                    };
+                    return Ok(Some(ProjectScope { project, repo }));
+                }
             }
-        }
-        let root = git_root.unwrap_or(key);
+            Ok(None)
+        };
+        let theme_candidates = {
+            let conn = self.conn.lock().unwrap();
+            if let Some(scope) = find_bound(&conn)? {
+                return Ok(scope);
+            }
+            conn.prepare("SELECT DISTINCT p.id,p.name,p.rev,h.name,t.workspace_path FROM context_theme_projects l JOIN projects p ON p.id=l.project_id JOIN themes h ON h.theme_id=l.theme_id LEFT JOIN epics e ON e.theme_id=h.theme_id LEFT JOIN tasks t ON t.epic_id=e.epic_id AND t.visibility='owner_only' WHERE h.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_repos r WHERE r.project_id=p.id)")?
+                .query_map([], |r| Ok((Project{id:r.get(0)?,name:r.get(1)?,rev:r.get(2)?}, r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let root = git_root.clone().unwrap_or_else(|| key.clone());
         let name = Path::new(&root)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Workspace".into());
-        let theme_candidates = tx.prepare("SELECT DISTINCT p.id,p.name,p.rev,h.name,t.workspace_path FROM context_theme_projects l JOIN projects p ON p.id=l.project_id JOIN themes h ON h.theme_id=l.theme_id LEFT JOIN epics e ON e.theme_id=h.theme_id LEFT JOIN tasks t ON t.epic_id=e.epic_id AND t.visibility='owner_only' WHERE h.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_repos r WHERE r.project_id=p.id)")?
-            .query_map([], |r| Ok((Project{id:r.get(0)?,name:r.get(1)?,rev:r.get(2)?}, r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut reusable = std::collections::BTreeMap::new();
         for (p, theme, workspace) in theme_candidates {
             let task_root_matches = workspace.and_then(|w| canonical_dir(Path::new(&w)).ok())
@@ -207,7 +215,17 @@ impl Store {
                 .is_some_and(|r| path_key(&r) == root);
             if super::routing::mentions(&theme, &name) || task_root_matches { reusable.insert(p.id.clone(), p); }
         }
-        let reuse = reusable.len() == 1;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another turn may have bound this folder while we probed the file system.
+        if let Some(scope) = find_bound(&tx)? {
+            return Ok(scope);
+        }
+        let mut reuse = reusable.len() == 1;
+        if reuse {
+            let id = reusable.keys().next().unwrap();
+            reuse = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM project_repos WHERE project_id=?1) AND EXISTS(SELECT 1 FROM projects WHERE id=?1)", [id], |r| r.get::<_, bool>(0))?;
+        }
         let project = if reuse { reusable.into_values().next().unwrap() } else { Project {
             id: new_id(),
             name: redact(&name),
@@ -296,6 +314,20 @@ impl Store {
         status: Option<&str>,
     ) -> Result<Vec<MemoryItem>> {
         Ok(self.conn.lock().unwrap().prepare(&format!("SELECT {MEMORY_COLUMNS} FROM memory_items m WHERE m.project_id=?1 AND (?2 IS NULL OR m.status=?2) ORDER BY m.created_at DESC,m.id"))?.query_map(params![project_id,status],memory_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+    /// True only while this exact `id:rev` is still an active memory in any project.
+    pub fn context_memory_key_active(&self, key: &str) -> Result<bool> {
+        let Some((id, rev)) = key.rsplit_once(':') else {
+            return Ok(false);
+        };
+        let Ok(rev) = rev.parse::<i64>() else {
+            return Ok(false);
+        };
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory_items WHERE id=?1 AND rev=?2 AND status='active')",
+            params![id, rev],
+            |r| r.get::<_, bool>(0),
+        )?)
     }
     /// Shared CAS path for desktop review and owner-confirmed conversation review.
     pub fn review_context_memory(

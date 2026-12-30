@@ -24,6 +24,10 @@ struct RuleStamp {
     state: String,
 }
 
+fn is_user_rule(path: &str) -> bool {
+    path.ends_with("user_rules.md") || path.ends_with("USER_RULES.md")
+}
+
 fn read_rule(store: &Store, path: &Path, limit: usize, native: bool) -> Result<RuleFile> {
     let canonical = path.canonicalize()?;
     let path = path_key(&canonical);
@@ -164,6 +168,7 @@ pub struct ContextPlan {
     session_key: String,
     task_id: Option<String>,
     manifest_json: String,
+    scoped_manifest_json: String,
     injected: HashSet<String>,
     memory_ids: Vec<String>,
     fresh_dynamic: String,
@@ -191,6 +196,8 @@ impl ContextPlan {
     pub fn for_new_session(&self) -> Self {
         let mut plan = self.clone();
         plan.refresh = true;
+        plan.manifest_json = self.scoped_manifest_json.clone();
+        plan.rules_hash = hash_text(&plan.manifest_json);
         plan.dynamic = self.fresh_dynamic.clone();
         plan.incremental_rules.clear();
         plan.injected = self
@@ -243,15 +250,30 @@ impl Store {
         self.prepare_scoped_context(input, Some(scope.project), rules, false)
     }
     pub fn prepare_conversation_context(&self, input: ContextInput<'_>) -> Result<ContextPlan> {
-        let project = self.infer_context_project(input.query)?;
+        // Topic routing is a convenience. Any failure degrades to "no project" and never blocks chat.
+        let mut project = self.infer_context_project(input.query).unwrap_or_else(|e| {
+            eprintln!("话题项目识别失败，按无项目继续：{e}");
+            None
+        });
         let mut rules = Vec::new();
         let user = input.data_dir.join("USER_RULES.md");
         if input.include_user_rules && user.exists() { rules.push(read_rule(self, &user, 2048, false)?); }
         if let Some(p) = &project {
-            for repo in self.context_repos(&p.id)? {
-                if Path::new(&repo.path).is_dir() {
-                    // The orchestrator cwd is not this checkout: inject trusted bodies explicitly.
-                    rules.extend(self.inspect_context_rules(input.data_dir, Path::new(&repo.path), HarnessKind::ClaudeCode, false)?);
+            let mut project_rules = Vec::new();
+            let found = (|| -> Result<()> {
+                for repo in self.context_repos(&p.id)? {
+                    if Path::new(&repo.path).is_dir() {
+                        // The orchestrator cwd is not this checkout: inject trusted bodies explicitly.
+                        project_rules.extend(self.inspect_context_rules(input.data_dir, Path::new(&repo.path), HarnessKind::ClaudeCode, false)?);
+                    }
+                }
+                Ok(())
+            })();
+            match found {
+                Ok(()) => rules.extend(project_rules),
+                Err(e) => {
+                    eprintln!("项目规则读取失败，按无项目继续：{e}");
+                    project = None;
                 }
             }
         }
@@ -262,14 +284,22 @@ impl Store {
         let project_id = project.as_ref().map(|p| p.id.clone());
         let pid = project_id.as_deref().unwrap_or("");
         let mut manifest = BTreeMap::<String, RuleStamp>::new();
-        let has_user = input.data_dir.join("USER_RULES.md").exists();
+        // Only a trusted personal rule file replaces the legacy MEMORY.md. A missing,
+        // externally edited, or oversized USER_RULES.md never silently hides it.
+        let has_user = rules.iter().any(|r| is_user_rule(&r.path) && r.trusted);
         let fallback = if !has_user { input.legacy_memory } else { "" };
         // Engine and project identity are part of the prefix version. Never persist credentials.
         let card = project.as_ref().map(|p| format!("\n[Project {} rev:{}]\n{}\n", p.id, p.rev, p.name)).unwrap_or_default();
-        let base = format!(
-            "{}\n{}\n{}\n{:?}",
-            input.system_prompt, fallback, card, input.engine
-        );
+        // Owner conversations move between topics: the project card is dynamic context there,
+        // so a topic switch is never mistaken for a hard-rule change.
+        let base = if conversation {
+            format!("{}\n{}\n{:?}", input.system_prompt, fallback, input.engine)
+        } else {
+            format!(
+                "{}\n{}\n{}\n{:?}",
+                input.system_prompt, fallback, card, input.engine
+            )
+        };
         manifest.insert(
             "@base".into(),
             RuleStamp {
@@ -288,23 +318,43 @@ impl Store {
                 },
             );
         }
-        let manifest_json = serde_json::to_string(&manifest)?;
-        let rules_hash = hash_text(&manifest_json);
+        let scoped_manifest_json = serde_json::to_string(&manifest)?;
         let prior=self.conn.lock().unwrap().query_row("SELECT project_id,manifest_json,frozen_prefix,injected_json,turn_seq FROM context_sessions WHERE session_key=?1",[input.session_key],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).optional()?;
         let previous_manifest: BTreeMap<String, RuleStamp> = prior
             .as_ref()
             .map(|p| serde_json::from_str(&p.1))
             .transpose()?
             .unwrap_or_default();
+        if conversation {
+            // Rules of a project that is merely off-topic stay in the engine history. Re-read
+            // them so real edits, revocations, or deletions still refresh, but leaving a topic does not.
+            for key in previous_manifest.keys() {
+                if key.starts_with('@') || manifest.contains_key(key) {
+                    continue;
+                }
+                let limit = if is_user_rule(key) { 2048 } else { 65_536 };
+                if let Ok(r) = read_rule(self, Path::new(key), limit, false) {
+                    manifest.insert(
+                        key.clone(),
+                        RuleStamp {
+                            sha256: r.sha256,
+                            trusted: r.trusted,
+                            state: r.state,
+                        },
+                    );
+                }
+            }
+        }
         let changed = previous_manifest
             .iter()
             .any(|(k, v)| manifest.get(k) != Some(v));
+        let topic_moved = conversation && prior.as_ref().is_some_and(|p| p.0 != project_id);
         // Adopt a pre-MVP session without breaking its continuation when no rule files exist.
         // If new rule files are present, discard the unknown old rule context immediately.
         let refresh = input.has_engine_session
             && ((prior.is_none() && (!rules.is_empty() || (conversation && project_id.is_some())))
                 || changed
-                || prior.as_ref().is_some_and(|p| p.0 != project_id));
+                || (!conversation && prior.as_ref().is_some_and(|p| p.0 != project_id)));
         let resumed = input.has_engine_session && !refresh;
         let mut injected: HashSet<String> = if resumed {
             prior
@@ -315,19 +365,31 @@ impl Store {
         } else {
             HashSet::new()
         };
-        // A rejected/replaced item already present in the engine history requires a fresh context.
-        let active = self
-            .list_context_memories(pid, Some("active"))?
-            .into_iter()
-            .map(|m| format!("{}:{}", m.id, m.rev))
-            .collect::<HashSet<_>>();
-        let refresh = refresh || (resumed && injected.iter().any(|k| !active.contains(k)));
+        // A rejected/replaced item already present in the engine history requires a fresh context,
+        // whichever project it belonged to.
+        let mut stale = false;
+        if resumed {
+            for key in &injected {
+                if !self.context_memory_key_active(key)? {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        let refresh = refresh || stale;
         if refresh {
             injected.clear();
         }
+        // A fresh engine session only carries the rules of the current scope.
+        let manifest_json = if resumed && !refresh {
+            serde_json::to_string(&manifest)?
+        } else {
+            scoped_manifest_json.clone()
+        };
+        let rules_hash = hash_text(&manifest_json);
         let user = rules
             .iter()
-            .filter(|r| r.path.ends_with("user_rules.md") || r.path.ends_with("USER_RULES.md"))
+            .filter(|r| is_user_rule(&r.path))
             .filter(|r| r.trusted)
             .map(|r| r.body.clone())
             .collect::<Vec<_>>()
@@ -347,7 +409,7 @@ impl Store {
             .filter(|r| r.path.ends_with("agents.md") || r.path.ends_with("AGENTS.md"))
             .map(rule_block)
             .collect::<String>();
-        let prefix = if let Some(previous) = prior.as_ref().filter(|p| p.1 == manifest_json) {
+        let prefix = if let Some(previous) = prior.as_ref().filter(|p| !conversation && p.1 == manifest_json) {
             previous.2.clone()
         } else {
             redact(&format!(
@@ -387,6 +449,14 @@ impl Store {
             dynamic.push_str(&memory_block(m));
             injected.insert(format!("{}:{}", m.id, m.rev));
         }
+        if resumed && !refresh && topic_moved {
+            let note = if card.is_empty() {
+                "\n[话题已离开具体项目：此前项目的记忆和仓库规则不适用于当前话题]\n".to_string()
+            } else {
+                format!("\n[话题切换到以下项目；只参考该项目的记忆和仓库规则，此前其他项目的不适用]{card}")
+            };
+            dynamic.insert_str(0, &redact(&note));
+        }
         let checkpoint = if let Some(t) = input.task_id {
             self.task_context(t)?.checkpoint_json
         } else {
@@ -400,7 +470,7 @@ impl Store {
         }
         let rule_decisions=rules.iter().map(|r|json!({"path":r.path,"sha256":r.sha256,"trusted":r.trusted,"reason":if r.state == "oversized" {"oversized"}else if !r.trusted {"needs_trust"}else if r.native_read {"native_read_audited_no_body_injected"}else if resumed && !refresh && previous_manifest.contains_key(&r.path) {"frozen_prefix_reused"}else{"trusted_body_injected"}})).collect::<Vec<_>>();
         let decisions = json!({"project_id":project_id,"project_name":project.as_ref().map(|p| &p.name),"rules":rule_decisions,"memories":retrieval.decisions,
-            "soft_memory_tokens":retrieval.total_tokens,"soft_memory_budget":MEMORY_TOKEN_BUDGET,"checkpoint_tokens":token_bound(&checkpoint),"refresh":refresh,
+            "soft_memory_tokens":retrieval.total_tokens,"soft_memory_budget":MEMORY_TOKEN_BUDGET,"checkpoint_tokens":token_bound(&checkpoint),"refresh":refresh,"topic_switched":topic_moved,
             "native_rule_limit":"Trust records authorization only. Native engine file reads are not intercepted.",
             "legacy_memory_fallback":!has_user,"memory_items":retrieval.items});
         let total_tokens = token_bound(if resumed && !refresh {
@@ -421,6 +491,7 @@ impl Store {
             session_key: input.session_key.into(),
             task_id: input.task_id.map(str::to_string),
             manifest_json,
+            scoped_manifest_json,
             injected,
             memory_ids: retrieval.items.iter().map(|m| m.id.clone()).collect(),
             fresh_dynamic,

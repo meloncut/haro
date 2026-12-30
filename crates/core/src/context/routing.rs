@@ -21,38 +21,74 @@ pub(super) fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
+/// A full re-sync is forced at least this often even if the cheap signature looks unchanged
+/// (catches renames that do not change row counts).
+const THEME_SYNC_MAX_AGE_MS: i64 = 5 * 60 * 1000;
+
 impl Store {
+    fn theme_sync_signature(&self) -> Result<String> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT (SELECT count(*)||'.'||coalesce(max(updated_at),0) FROM themes)||'|'||(SELECT count(*)||'.'||coalesce(max(updated_at),0) FROM epics)||'|'||(SELECT count(*) FROM tasks WHERE visibility='owner_only')||'.'||(SELECT count(*) FROM tasks WHERE project_id IS NOT NULL)||'|'||(SELECT count(*)||'.'||coalesce(max(updated_at),0) FROM projects)||'|'||(SELECT count(*) FROM project_repos)||'|'||(SELECT count(*) FROM context_theme_projects)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Per-message entry point: skip the full scan when nothing routing-relevant changed recently.
+    pub fn sync_context_themes_if_stale(&self) -> Result<()> {
+        let sig = self.theme_sync_signature()?;
+        if self
+            .theme_sync
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(s, at)| *s == sig && now() - at < THEME_SYNC_MAX_AGE_MS)
+        {
+            return Ok(());
+        }
+        self.sync_context_themes()
+    }
+
     /// Backfill only unambiguous links. Conflicting task roots must never be merged.
     pub fn sync_context_themes(&self) -> Result<()> {
         let themes = self.conn.lock().unwrap().prepare(
             "SELECT theme_id,name FROM themes WHERE archived_at IS NULL AND visibility='owner_only'"
         )?.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for (tid, name) in themes {
-            let projects = self.context_projects()?;
+            // One query per theme (projects can be created by earlier themes in this loop).
+            let projects = self.conn.lock().unwrap().prepare(
+                "SELECT p.id,p.name,r.path FROM projects p LEFT JOIN project_repos r ON r.project_id=p.id"
+            )?.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,Option<String>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let mut ids = BTreeSet::new();
-            for p in &projects {
-                if mentions(&name, &p.name) || mentions(&p.name, &name) {
-                    ids.insert(p.id.clone());
+            for (id, pname, repo) in &projects {
+                if mentions(&name, pname) || mentions(pname, &name) {
+                    ids.insert(id.clone());
                 }
-                for repo in self.context_repos(&p.id)? {
-                    if Path::new(&repo.path)
+                if repo.as_ref().is_some_and(|repo| {
+                    Path::new(repo)
                         .file_name()
                         .is_some_and(|n| mentions(&name, &n.to_string_lossy()))
-                    {
-                        ids.insert(p.id.clone());
-                    }
+                }) {
+                    ids.insert(id.clone());
                 }
             }
             let tasks = self.conn.lock().unwrap().prepare(
-                "SELECT DISTINCT t.project_id,t.workspace_path FROM tasks t JOIN epics e ON e.epic_id=t.epic_id WHERE e.theme_id=?1 AND t.visibility='owner_only'"
-            )?.query_map([&tid], |r| Ok((r.get::<_,Option<String>>(0)?, r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            for (pid, workspace) in tasks {
+                "SELECT DISTINCT t.task_id,t.project_id,t.workspace_path FROM tasks t JOIN epics e ON e.epic_id=t.epic_id WHERE e.theme_id=?1 AND t.visibility='owner_only'"
+            )?.query_map([&tid], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?, r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (task_id, pid, workspace) in tasks {
                 if let Some(pid) = pid {
                     ids.insert(pid);
                 } else if let Ok(cwd) = canonical_dir(Path::new(&workspace)) {
                     // Ignore disposable task folders: only a real Git checkout is evidence.
                     if workspace_git_root(&cwd).is_some() {
-                        ids.insert(self.resolve_context_project(&cwd)?.project.id);
+                        match self.resolve_context_project(&cwd) {
+                            Ok(scope) => {
+                                // Remember the answer so later syncs skip this file-system probe.
+                                let _ = self.bind_task_context_project(&task_id, &scope.project.id);
+                                ids.insert(scope.project.id);
+                            }
+                            Err(e) => eprintln!("话题任务目录归属失败，已跳过：{e}"),
+                        }
                     }
                 }
             }
@@ -99,24 +135,28 @@ impl Store {
             }
             tx.commit()?;
         }
+        let sig = self.theme_sync_signature()?;
+        *self.theme_sync.lock().unwrap() = Some((sig, now()));
         Ok(())
     }
 
     pub fn infer_context_project(&self, query: &str) -> Result<Option<Project>> {
-        self.sync_context_themes()?;
+        self.sync_context_themes_if_stale()?;
         let projects = self.context_projects()?;
+        let repos = self.conn.lock().unwrap().prepare("SELECT project_id,path FROM project_repos")?
+            .query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut hits = BTreeSet::new();
         for p in &projects {
             if mentions(query, &p.name) {
                 hits.insert(p.id.clone());
             }
-            for r in self.context_repos(&p.id)? {
-                if Path::new(&r.path)
-                    .file_name()
-                    .is_some_and(|n| mentions(query, &n.to_string_lossy()))
-                {
-                    hits.insert(p.id.clone());
-                }
+        }
+        for (pid, path) in repos {
+            if Path::new(&path)
+                .file_name()
+                .is_some_and(|n| mentions(query, &n.to_string_lossy()))
+            {
+                hits.insert(pid);
             }
         }
         // Same themes/epics as the catalog; require a whole name or explicit task reference.

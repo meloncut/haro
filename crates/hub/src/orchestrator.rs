@@ -238,6 +238,8 @@ pub struct SessionTurnLease {
     pub spawned_tasks: Vec<String>,
     pub group_send_attempted: bool,
     pub wecom_owner_input: Option<String>,
+    /// The owner's own inbound text for this turn; conversation memory review must cite it.
+    pub owner_turn_text: Option<String>,
     pub token: String,
     pub allow_owner_tools: bool,
     pub allow_hub_tools: bool,
@@ -377,6 +379,7 @@ impl SessionTurnLeaseGuard {
                 spawned_tasks: Vec::new(),
                 group_send_attempted: false,
                 wecom_owner_input: None,
+                owner_turn_text: None,
                 token: token.clone(),
                 allow_owner_tools,
                 allow_hub_tools,
@@ -1623,6 +1626,21 @@ impl Orchestrator {
                 Some(&bot.id),
                 is_desktop_only_turn,
             );
+            if let Some(lease) = self
+                .session_turn_leases
+                .lock()
+                .unwrap()
+                .get_mut(&session.session_key)
+                .and_then(|v| v.iter_mut().find(|l| l.token == guard.token))
+            {
+                let owner_text = batch
+                    .iter()
+                    .filter(|m| m.direction == "in" && m.session_key == session.session_key)
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                lease.owner_turn_text = Some(owner_text);
+            }
             if let [m] = batch
                 && m.direction == "in" && m.chat_type == ChatType::Dm && m.session_key == session.session_key
                 && verify_session_turn_lease(&self.session_turn_leases, &session.session_key, Some(&guard.token), true, false)
@@ -1856,8 +1874,13 @@ impl Orchestrator {
             );
         }
         let mut reply = res.reply_text;
-        if is_owner_dm && let Some(plan) = context.as_ref() {
-            reply.push_str(&self.store.offer_context_memories(&context_key, plan.project_id.as_deref(), None)?);
+        let silent = reply.trim().is_empty() || reply.trim().eq_ignore_ascii_case("NO_REPLY");
+        if is_owner_dm && !silent && let Some(plan) = context.as_ref() {
+            // Cards are an add-on: never turn a silent turn into text, never lose the reply over them.
+            match self.store.offer_context_memories(&context_key, plan.project_id.as_deref(), None) {
+                Ok(card) => reply.push_str(&card),
+                Err(e) => warn!("追加待确认记忆卡片失败，已保留原回复：{e}"),
+            }
         }
         Ok((reply, final_sid))
     }
@@ -4227,7 +4250,10 @@ impl Orchestrator {
 
         let mut reply = trimmed.to_string();
         if fresh_session.chat_type == ChatType::Dm && eff_perm.trust_tier == TrustTier::Owner {
-            reply.push_str(&self.store.offer_context_memories(&context_key, None, Some(&task.task_id)).map_err(|e|e.to_string())?);
+            match self.store.offer_context_memories(&context_key, None, Some(&task.task_id)) {
+                Ok(card) => reply.push_str(&card),
+                Err(e) => warn!("追加待确认记忆卡片失败，已保留原回复：{e}"),
+            }
         }
         Ok(RelayDelivery::Text(reply))
     }

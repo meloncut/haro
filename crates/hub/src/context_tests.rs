@@ -117,10 +117,35 @@ fn actual_harness_boundary_injects_checkpoints_deduplicates_and_refreshes() {
     )
     .unwrap()
     .unwrap();
-    assert!(plan.refresh);
+    // An unreviewed rule file changes nothing that is injected, so the session continues.
+    assert!(!plan.refresh);
+    assert!(!resumed.prompt.contains("human changed rules"));
+    store.commit_context(&plan).unwrap();
+    store
+        .save_user_rules(
+            &root,
+            "human changed rules",
+            &haro_core::context::hash_text("human changed rules"),
+        )
+        .unwrap();
+    let mut resumed = req();
+    resumed.existing_session_id = Some("codex:previous".into());
+    let plan = prepare_turn(
+        &store,
+        &memory,
+        &mut resumed,
+        "worker:task",
+        Some("task"),
+        "src/cache.rs",
+        TrustTier::Owner,
+        HarnessKind::Codex,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(plan.refresh, "trusting a hard rule rebuilds the engine context");
     assert!(resumed.existing_session_id.is_none());
     assert!(resumed.prompt.contains("full bootstrap"));
-    assert!(!resumed.prompt.contains("human changed rules"));
+    assert!(resumed.prompt.contains("human changed rules"));
     let mut outsider = req();
     assert!(
         prepare_turn(

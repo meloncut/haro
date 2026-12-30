@@ -114,6 +114,7 @@ let items = [
     { id: "a1", rev: 7, status: "active", body: "Old memory" },
   ],
   saved = "先说结论",
+  rulesExists = true,
   trusted = false,
   pickerCalls = 0;
 const sandbox = vm.createContext({
@@ -149,7 +150,7 @@ const sandbox = vm.createContext({
       if (body) {
         saved = body.body;
       }
-      data = { body: saved, sha256: "hash", exists: true };
+      data = { body: saved, sha256: "hash", exists: rulesExists };
     } else if (url.includes("/memories?"))
       data = {
         items: url.includes("project_id=a") ? items : [],
@@ -277,6 +278,33 @@ check(saved === "未保存的规矩");
 check(
   requests.find((r) => r.url === "/api/context/user-rules" && r.body).body
     .expected_hash === "hash",
+);
+rulesExists = false;
+await events["haro:tab-activated"]({ detail: { tab: "memory" } });
+check(
+  textOf(elements.get("context-rules-hint")).includes("旧版长期记忆"),
+  "first-time hint explains the legacy memory stays until saved",
+);
+elements.get("context-user-rules").value = "第一次的规矩";
+elements.get("context-user-rules").listeners.input();
+const ruleSaves = () =>
+  requests.filter((r) => r.url === "/api/context/user-rules" && r.body).length;
+const savesBefore = ruleSaves();
+await click(elements.get("context-save-rules"));
+check(
+  ruleSaves() === savesBefore,
+  "first save asks before replacing MEMORY.md",
+);
+check(
+  textOf(elements.get("context-rules-hint")).includes("替代旧长期记忆"),
+);
+await click(findButton(elements.get("context-rules-hint"), "确认保存并替代"));
+check(ruleSaves() === savesBefore + 1 && saved === "第一次的规矩");
+rulesExists = true;
+check(
+  /<details id="context-legacy-compat"/.test(html) &&
+    !/id="context-legacy-compat"[^>]*hidden/.test(html),
+  "legacy MEMORY.md stays reachable in a collapsed fold",
 );
 elements.get("context-user-rules").value = "中".repeat(683);
 elements.get("context-user-rules").listeners.input();

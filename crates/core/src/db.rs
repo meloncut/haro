@@ -17,6 +17,8 @@ use std::time::Duration;
 pub struct Store {
     pub(crate) conn: Mutex<Connection>,
     db_path: PathBuf,
+    /// Last topic/project sync: (cheap data signature, unix ms). Avoids a full scan per message.
+    pub(crate) theme_sync: Mutex<Option<(String, i64)>>,
 }
 
 impl Drop for Store {
@@ -173,6 +175,7 @@ impl Store {
         let store = Self {
             conn: Mutex::new(conn),
             db_path: path.to_path_buf(),
+            theme_sync: Mutex::new(None),
         };
         store.init_schema()?;
         store.init_group_chat_schema()?;

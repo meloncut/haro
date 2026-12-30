@@ -201,7 +201,10 @@ fn rule_changes_refresh_retrust_and_native_reads_do_not_duplicate() {
     std::fs::write(f.root.join("repo/AGENTS.md"), "AGENT ONE").unwrap();
     let p = f.plan(false);
     assert!(!p.prefix.contains("AGENT ONE"));
-    assert!(!p.prefix.contains("LEGACY"));
+    assert!(
+        p.prefix.contains("LEGACY"),
+        "an untrusted USER_RULES.md must not hide the legacy MEMORY.md"
+    );
     f.store.commit_context(&p).unwrap();
     let rules = f
         .store

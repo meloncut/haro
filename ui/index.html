@@ -1085,7 +1085,15 @@
       <section class="tab-panel" id="tab-memory">
         <div class="mem-page">
           <header class="context-page-heading"><div><span class="context-eyebrow">让每次协作，都更懂你</span><h2>记忆</h2><p>你的规矩一直在，项目记忆随话题自动带上。</p></div><span class="context-private">仅你可见</span></header>
-          <div hidden aria-hidden="true" id="context-legacy-compat">
+          <section class="context-panel context-personal" aria-labelledby="context-personal-title">
+            <div class="context-section-heading"><div><h3 id="context-personal-title">我的个人规矩</h3><p class="context-meta">希望 Haro 一直记得的沟通习惯和做事原则。</p></div><span class="context-section-mark">01</span></div>
+            <textarea id="context-user-rules" aria-label="我的个人规矩" rows="3" placeholder="比如：先说结论，再解释原因。遇到不确定的事，直接告诉我。"></textarea>
+            <div class="context-personal-footer"><div class="context-capacity"><span id="context-capacity-label">已用 0%</span><progress id="context-capacity" max="100" value="0" aria-label="个人规矩容量"></progress></div><button id="context-save-rules" class="btn btn-primary" type="button">保存规矩</button></div>
+            <p id="context-rules-hint" class="context-meta"></p>
+          </section>
+          <details id="context-legacy-compat" class="context-panel context-fold context-legacy">
+          <summary>旧版长期记忆（MEMORY.md） <span>迁移查看 · 群聊对外口径仍在这里维护</span></summary>
+          <p id="context-legacy-note" class="context-meta">还没有保存「我的个人规矩」时，你的私聊继续沿用这份旧长期记忆；保存个人规矩后，私聊改用个人规矩，这份内容不会删除，群聊和对外口径仍按这里执行。可以把需要的条目复制到上方个人规矩。</p>
           <header class="mem-page-header">
             <div class="mem-page-title-group">
               <h2 class="mem-page-title">记忆</h2>
@@ -1125,13 +1133,7 @@
             </div>
           </section>
 
-          </div>
-          <section class="context-panel context-personal" aria-labelledby="context-personal-title">
-            <div class="context-section-heading"><div><h3 id="context-personal-title">我的个人规矩</h3><p class="context-meta">希望 Haro 一直记得的沟通习惯和做事原则。</p></div><span class="context-section-mark">01</span></div>
-            <textarea id="context-user-rules" aria-label="我的个人规矩" rows="3" placeholder="比如：先说结论，再解释原因。遇到不确定的事，直接告诉我。"></textarea>
-            <div class="context-personal-footer"><div class="context-capacity"><span id="context-capacity-label">已用 0%</span><progress id="context-capacity" max="100" value="0" aria-label="个人规矩容量"></progress></div><button id="context-save-rules" class="btn btn-primary" type="button">保存规矩</button></div>
-            <p id="context-rules-hint" class="context-meta"></p>
-          </section>
+          </details>
           <section class="context-panel" aria-labelledby="context-project-title">
             <div class="context-section-heading"><div><h3 id="context-project-title">项目记忆</h3><p class="context-meta">只在聊到这个项目时参考；你确认后，才会记住。</p></div><button id="context-add-project" class="btn btn-sm" type="button">+ 添加项目文件夹</button></div>
             <div id="context-projects" class="context-projects" aria-label="切换项目"></div>

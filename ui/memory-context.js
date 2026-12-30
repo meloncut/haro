@@ -61,6 +61,8 @@
     userHash = "",
     savedRules = null,
     rulesTrusted = false,
+    rulesExists = false,
+    replaceConfirmed = false,
     rulesLoading = false;
   function node(tag, text, cls) {
     const n = document.createElement(tag);
@@ -130,17 +132,40 @@
     savedRules = data.body;
     userHash = data.sha256;
     rulesTrusted = data.trusted !== false;
+    rulesExists = data.exists !== false;
+    replaceConfirmed = false;
     el("context-user-rules").value = data.body;
     el("context-rules-hint").textContent = data.exists
       ? rulesTrusted
         ? "保存后会在下一次对话中生效。"
-        : "规矩在别处有过修改，请确认内容后点保存。"
-      : "还没有个人规矩，暂时沿用原来的长期记忆。保存后将使用这里的内容。";
+        : "规矩在别处有过修改，暂时沿用旧版长期记忆；请确认内容后点保存。"
+      : "还没有个人规矩，私聊暂时沿用下方的旧版长期记忆（MEMORY.md）。首次保存后，这里的内容将作为你的全局个人规矩替代旧长期记忆。";
     updateCapacity();
+  }
+  // Saving the first trusted personal rules replaces MEMORY.md in owner chats: say so first.
+  function needsReplaceConfirm() {
+    return !replaceConfirmed && (!rulesExists || !rulesTrusted);
   }
   async function saveRules() {
     const body = el("context-user-rules").value;
     if (capacity(body).over) return;
+    if (needsReplaceConfirm()) {
+      el("context-rules-hint").replaceChildren(
+        node(
+          "span",
+          "保存后将作为你的全局个人规矩，替代旧长期记忆（MEMORY.md）在私聊中的作用；旧记忆不会删除，可在下方「旧版长期记忆」里查看。 ",
+        ),
+        action(
+          "确认保存并替代",
+          async () => {
+            replaceConfirmed = true;
+            await saveRules();
+          },
+          "btn btn-primary btn-sm",
+        ),
+      );
+      return;
+    }
     rulesLoading = true;
     updateCapacity();
     try {
@@ -151,6 +176,8 @@
       savedRules = data.body;
       userHash = data.sha256;
       rulesTrusted = data.trusted !== false;
+      rulesExists = true;
+      replaceConfirmed = false;
       el("context-rules-hint").textContent = "已保存，下一次对话就会带上。";
       status("个人规矩已保存。");
     } catch (error) {
