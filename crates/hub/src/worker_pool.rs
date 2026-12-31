@@ -1094,6 +1094,7 @@ impl WorkerPool {
             .unwrap_or(0);
         let mut is_resume = false;
         let mut carried_steer_without_session = false;
+        let (worker_hard, worker_idle) = self.store.effective_worker_timeout_budget(settings);
         loop {
             if self.lock_state().cancelled.contains(task_id) {
                 break;
@@ -1481,7 +1482,6 @@ impl WorkerPool {
             let readonly_sandbox = task.readonly_sandbox
                 || (task.worker_engine == HarnessKind::Codex
                     && self.worker_permission(&task, settings).is_some_and(|p| p.readonly_only));
-            let (worker_hard, worker_idle) = settings.worker_timeout_budget();
             let mut req = TurnRequest {
                 execution_mode: None,
                 existing_session_id: if use_existing_session {
@@ -1571,6 +1571,17 @@ impl WorkerPool {
                 Err(err) => {
                     if self.lock_state().cancelled.contains(task_id) {
                         break;
+                    }
+                    if self.lock_state().pending_steers.contains_key(task_id) {
+                        // 纠偏落在超时收尾/回收窗口内时，按续跑接住纠偏指令，避免误判超时失败。
+                        let has_sid_after_err = self
+                            .store
+                            .get_task(task_id)
+                            .and_then(|t| t.worker_session_id)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        is_resume = has_sid_after_err;
+                        carried_steer_without_session = !has_sid_after_err;
+                        continue;
                     }
                     warn!("后台任务执行失败 task_id={task_id}: {err}");
                     let latest_steps = self
@@ -2782,6 +2793,99 @@ mod tests {
             store.get_task("T-race-1").unwrap().result_summary,
             "彻底释放后成功续跑"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn worker_pool_applies_toml_budget_without_polluting_db_and_preserves_hard_cap_across_steer() {
+        let root = std::env::temp_dir().join(format!("haro-wp-timeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Arc::new(Store::open(&root.join("state.db")).unwrap());
+        let memory = Arc::new(MemoryStore::new(root.join("MEMORY.md"), root.join("skills")));
+        let bus = EventBus::new(32);
+        let seen_budgets = Arc::new(Mutex::new(Vec::<(Option<u64>, Option<u64>)>::new()));
+        let seen_clone = seen_budgets.clone();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let runs_clone = runs.clone();
+
+        struct TimeoutProbeHarness {
+            runs: Arc<AtomicUsize>,
+            seen: Arc<Mutex<Vec<(Option<u64>, Option<u64>)>>>,
+            pool_slot: Arc<Mutex<Option<WorkerPool>>>,
+        }
+        #[async_trait::async_trait]
+        impl haro_harness::Harness for TimeoutProbeHarness {
+            fn kind(&self) -> HarnessKind { HarnessKind::Codex }
+            async fn probe(&self) -> HarnessInfo { unreachable!() }
+            async fn run_turn(&self, req: TurnRequest, _hooks: TurnHooks) -> anyhow::Result<TurnResult> {
+                self.seen.lock().unwrap().push((req.hard_timeout_sec, req.idle_timeout_sec));
+                let n = self.runs.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Simulate elapsed time + steer arriving right inside recovery/timeout exit.
+                    tokio::time::sleep(Duration::from_millis(1100)).await;
+                    let pool = self.pool_slot.lock().unwrap().clone().unwrap();
+                    assert!(pool.steer_task("T-budget-1", "补充指令".into(), TrustTier::Owner, AppSettings::default()));
+                    anyhow::bail!("simulated timeout during steer window");
+                }
+                Ok(TurnResult {
+                    session_id: "codex:s1".into(),
+                    reply_text: "纠偏后完成".into(),
+                    steps: 1,
+                })
+            }
+        }
+
+        let pool_slot = Arc::new(Mutex::new(None));
+        let mut registry = HarnessRegistry::with_defaults();
+        registry.register(Arc::new(TimeoutProbeHarness {
+            runs: runs_clone,
+            seen: seen_clone,
+            pool_slot: pool_slot.clone(),
+        }));
+        let pool = WorkerPool::new(store.clone(), memory, registry, bus);
+        *pool_slot.lock().unwrap() = Some(pool.clone());
+
+        // Case 1: hard_timeout_sec=0 disables hard cap, persisted idle=0 falls back to 1800s.
+        let mut settings_zero = AppSettings::default();
+        settings_zero.worker_hard_timeout_sec = 0;
+        settings_zero.worker_idle_timeout_sec = 0;
+        assert_eq!(store.effective_worker_timeout_budget(&settings_zero), (None, 1800));
+
+        // Case 2: TOML overrides hard=10, idle=900; steer after >1s must subtract elapsed time (<=9, not reset to 10).
+        std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 10\nidle_timeout_sec = 900\n").unwrap();
+        let saved_settings = AppSettings::default();
+        store.save_settings(&saved_settings).unwrap();
+        store
+            .create_task(
+                "T-budget-1",
+                "预算传递测试",
+                "测试",
+                "owner_only",
+                HarnessKind::Codex,
+                root.to_str().unwrap(),
+                "dm:owner",
+                "queued",
+                "",
+            )
+            .unwrap();
+        pool.start_task("T-budget-1".into(), saved_settings);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while store.get_task("T-budget-1").unwrap().status != "done" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let captured = seen_budgets.lock().unwrap().clone();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0], (Some(10), Some(900)));
+        assert_eq!(captured[1].1, Some(900));
+        assert!(captured[1].0.unwrap() <= 9, "hard cap must decrease across steer: {:?}", captured);
+        assert_eq!(store.get_task("T-budget-1").unwrap().result_summary, "纠偏后完成");
+        let persisted = store.load_settings();
+        assert_eq!(persisted.worker_hard_timeout_sec, 86400);
+        assert_eq!(persisted.worker_idle_timeout_sec, 1800);
 
         let _ = std::fs::remove_dir_all(&root);
     }

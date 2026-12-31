@@ -509,9 +509,9 @@ impl ClaudeCodeHarness {
             }
             if finished.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
                 if child.try_wait()?.is_none() {
-                    child.kill().await?;
+                    let killed = child.kill().await.is_ok();
                     let _ = child.wait().await;
-                    forced = true;
+                    forced = killed;
                 }
                 break;
             }
@@ -552,7 +552,11 @@ impl ClaudeCodeHarness {
                                 }
                             }
                             "error" => {
-                                result_is_error = true;
+                                // Only lock in failure if an error arrives after `result`.
+                                // Transient mid-stream errors can recover when a later `result` succeeds.
+                                if finished.is_some() {
+                                    result_is_error = true;
+                                }
                                 if let Some(msg) = ev
                                     .pointer("/error/message")
                                     .or_else(|| ev.get("message"))
@@ -836,7 +840,7 @@ mod tests {
     async fn timeout_stream_recovers_boundary_result_and_completed_lingering_process() {
         let mut harness = ClaudeCodeHarness::new();
         harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
-        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat"] {
+        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat", "fixture-transient-error"] {
             let mut req = sample_req(TurnRole::Worker);
             req.prompt = scenario.into();
             req.workspace_path = std::env::temp_dir();
@@ -844,6 +848,21 @@ mod tests {
             req.idle_timeout_sec = Some(1);
             let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
             assert_eq!(result.unwrap().reply_text, "fixture complete", "{scenario}");
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_stream_rejects_only_error_and_error_after_result() {
+        let mut harness = ClaudeCodeHarness::new();
+        harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+        for scenario in ["fixture-only-error", "fixture-error-after-complete"] {
+            let mut req = sample_req(TurnRole::Worker);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = Some(10);
+            req.idle_timeout_sec = Some(2);
+            let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            assert!(result.is_err(), "{scenario} should fail");
         }
     }
 

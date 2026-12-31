@@ -2538,6 +2538,8 @@ impl AntigravityHarness {
             Ok(steps_resp) => {
                 if let Some(steps) = steps_resp.get("steps").and_then(Value::as_array) {
                     let base = start_offset as usize;
+                    let mut has_active_step = false;
+                    let mut has_executing_step = false;
                     for (offset, step) in steps.iter().enumerate() {
                         let step_idx = (base + offset) as i64;
                         if step_idx <= after_step {
@@ -2545,8 +2547,17 @@ impl AntigravityHarness {
                         }
                         let st = step.get("status").and_then(Value::as_str).unwrap_or("");
                         if is_active_step_status(st) {
-                            return (false, true, true, false);
+                            has_active_step = true;
+                            if is_executing_step_status(st) {
+                                has_executing_step = true;
+                                break;
+                            }
                         }
+                    }
+                    if has_active_step {
+                        // WAITING/PENDING/QUEUED still block early completion,
+                        // but only explicit RUNNING/GENERATING states renew heartbeats.
+                        return (false, has_executing_step, true, false);
                     }
                 }
             }
@@ -2631,25 +2642,35 @@ impl AntigravityHarness {
         conv_id: &str,
         tracker: &mut TranscriptTailTracker,
         hooks: &TurnHooks,
-    ) -> Option<TurnResult> {
+    ) -> OrphanRecovery {
         let before = tracker.snapshot();
-        let text = before.latest_reply.as_ref().filter(|s| !looks_like_waiting_reply(s))?;
-        let conversation = self.rpc_service_cancellable(
+        let Some(text) = before.latest_reply.as_ref().filter(|s| !looks_like_waiting_reply(s)) else {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        };
+        let Ok(conversation) = self.rpc_service_cancellable(
             "product.v1.ConversationService", "GetConversation",
             json!({"conversationId":conv_id}), Duration::from_secs(5), hooks,
-        ).await.ok()?;
+        ).await else {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        };
         let conversation = conversation.get("conversation").unwrap_or(&conversation);
         if conversation.pointer("/state/runState").and_then(Value::as_str) != Some("RUN_STATE_IDLE") {
-            return None;
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
         }
-        let all = self.get_all_trajectories_cached(Duration::ZERO, true, hooks).await.ok()?;
-        let summaries = all.get("trajectorySummaries")?.as_object()?;
-        let root = summaries.get(conv_id)?;
+        let Ok(all) = self.get_all_trajectories_cached(Duration::ZERO, true, hooks).await else {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        };
+        let Some(summaries) = all.get("trajectorySummaries").and_then(Value::as_object) else {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        };
+        let Some(root) = summaries.get(conv_id) else {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        };
         if !matches!(root.get("status").and_then(Value::as_str), Some("CASCADE_RUN_STATUS_IDLE" | "CASCADE_RUN_STATUS_DONE"))
             || root.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
             || conversation.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
             || conversation.pointer("/state/hasActiveChildren").and_then(Value::as_bool) == Some(true)
-        { return None; }
+        { return OrphanRecovery::NotEligible { cancel_attempted: false }; }
         for (id, child) in summaries {
             if id == conv_id { continue; }
             if child.pointer("/trajectoryMetadata/parentConversationId").and_then(Value::as_str) != Some(conv_id)
@@ -2658,21 +2679,31 @@ impl AntigravityHarness {
             if !child.get("status").and_then(Value::as_str).is_some_and(is_terminal_cascade_status)
                 || child.get("notFullyIdle").and_then(Value::as_bool) == Some(true)
                 || child.get("hasActiveChildren").and_then(Value::as_bool) == Some(true)
-            { return None; }
+            { return OrphanRecovery::NotEligible { cancel_attempted: false }; }
         }
-        if hooks.is_cancelled.as_ref().is_some_and(|f| f()) { return None; }
+        if hooks.is_cancelled.as_ref().is_some_and(|f| f()) {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        }
         // Re-read immediately before cleanup: new work invalidates the candidate.
         let current = self.poll_transcript_progress(tracker, conv_id, true).await;
-        if current.latest_record_signature != before.latest_record_signature { return None; }
-        self.cancel_conversation(conv_id).await.ok()?;
+        if current.latest_record_signature != before.latest_record_signature {
+            return OrphanRecovery::NotEligible { cancel_attempted: false };
+        }
+        if self.cancel_conversation(conv_id).await.is_err() {
+            return OrphanRecovery::NotEligible { cancel_attempted: true };
+        }
         let after = self.poll_transcript_progress(tracker, conv_id, true).await;
         if hooks.is_cancelled.as_ref().is_some_and(|f| f())
             || after.latest_record_signature != before.latest_record_signature
             || after.latest_reply.as_ref() != Some(text)
-        { return None; }
+        { return OrphanRecovery::NotEligible { cancel_attempted: true }; }
         warn!(steps = after.tool_steps, last_max_step = after.max_step,
             "已核实助手结束并停止静默残留命令，回收最终回复");
-        Some(TurnResult { session_id: format!("agy:{conv_id}"), reply_text: text.clone(), steps: after.tool_steps.max(1) })
+        OrphanRecovery::Recovered(TurnResult {
+            session_id: format!("agy:{conv_id}"),
+            reply_text: text.clone(),
+            steps: after.tool_steps.max(1),
+        })
     }
 
     async fn fetch_gatekeeper_models(&self, addr: &str) -> Result<AntigravityGatekeeperModels> {
@@ -3352,17 +3383,35 @@ impl Harness for AntigravityHarness {
 
         // Only cancel after bounded grace polls exhausted the normal completion
         // checks. Never turn an intermediate reply from an active tree into success.
-        if req.role == TurnRole::Worker && limit == crate::timeout::TimeoutKind::Idle
-            && let Some(result) = self.recover_completed_worker(&conv_id, &mut tail_tracker, &hooks).await
-        {
-            return Ok(result);
+        let mut cancel_attempted = false;
+        if req.role == TurnRole::Worker && limit == crate::timeout::TimeoutKind::Idle {
+            match self.recover_completed_worker(&conv_id, &mut tail_tracker, &hooks).await {
+                OrphanRecovery::Recovered(result) => return Ok(result),
+                OrphanRecovery::NotEligible { cancel_attempted: attempted } => {
+                    cancel_attempted = attempted;
+                }
+            }
         }
-        let _ = self.cancel_conversation(&conv_id).await;
+        if !cancel_attempted {
+            let _ = self.cancel_conversation(&conv_id).await;
+        }
+        if hooks.is_cancelled.as_ref().is_some_and(|f| f()) {
+            return Ok(TurnResult {
+                session_id: format!("agy:{conv_id}"),
+                reply_text: String::new(),
+                steps: last_steps,
+            });
+        }
         let message = deadline.message(limit, "Antigravity", start.elapsed(), last_activity.elapsed(), last_steps);
         warn!(?limit, elapsed_sec = start.elapsed().as_secs(), idle_sec = last_activity.elapsed().as_secs(),
             last_max_step, steps = last_steps, "{message}");
         Err(anyhow::Error::new(ReplyTimeout).context(message))
     }
+}
+
+enum OrphanRecovery {
+    Recovered(TurnResult),
+    NotEligible { cancel_attempted: bool },
 }
 
 fn is_terminal_cascade_status(status: &str) -> bool {
@@ -3384,6 +3433,13 @@ fn is_active_step_status(status: &str) -> bool {
             | "CORTEX_STEP_STATUS_QUEUED"
             | "CORTEX_STEP_STATUS_GENERATING"
             | "CORTEX_STEP_STATUS_WAITING"
+    )
+}
+
+fn is_executing_step_status(status: &str) -> bool {
+    matches!(
+        status.trim(),
+        "CORTEX_STEP_STATUS_RUNNING" | "CORTEX_STEP_STATUS_GENERATING"
     )
 }
 
@@ -3777,6 +3833,7 @@ mod tests {
         annotations_dir: Arc<Mutex<Option<PathBuf>>>,
         mcp_states: Arc<Mutex<Value>>,
         mcp_states_after_refresh: Arc<Mutex<Option<Value>>>,
+        cancel_status: Arc<Mutex<Option<StatusCode>>>,
     }
 
     async fn spawn_mock_ls(state: MockLsState) -> (String, tokio::task::JoinHandle<()>) {
@@ -3900,7 +3957,8 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push(("CancelCascadeInvocation".into(), body));
-                        (StatusCode::OK, Json(json!({})))
+                        let code = st.cancel_status.lock().unwrap().unwrap_or(StatusCode::OK);
+                        (code, Json(json!({})))
                     },
                 ),
             )
@@ -3912,6 +3970,9 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push(("ForceStopCascadeTree".into(), body));
+                        if let Some(code) = *st.cancel_status.lock().unwrap() {
+                            return (code, Json(json!({})));
+                        }
                         (
                             StatusCode::OK,
                             Json(json!({ "stoppedConversationIds": ["c1"] })),

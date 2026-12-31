@@ -22,22 +22,43 @@
         let saved = AppSettings { orchestrator_timeout_sec: 42, worker_idle_timeout_sec: 2400, ..Default::default() };
         store.save_settings(&saved).unwrap();
         std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 21600\nidle_timeout_sec = 3000\n").unwrap();
-        let settings = serde_json::to_value(store.load_settings()).unwrap();
-        assert_eq!(settings["worker_hard_timeout_sec"], 21600);
-        assert_eq!(settings["worker_idle_timeout_sec"], 3000);
-        assert_eq!(settings["orchestrator_timeout_sec"], 42);
-        // Invalid input must fall back atomically, never disable timeouts or reset unrelated settings.
-        for bad in ["[worker]\nidle_timeout_sec = 0\n", "[worker]\nidle_timeout_sec = -1\n", "[worker]\nhard_timeout_sec = 20000\nidle_timeout_secs = 10\n", "[worker"] {
+        // load_settings() stays pure DB so unrelated saves never persist TOML overlays.
+        let persisted = store.load_settings();
+        assert_eq!(persisted.worker_hard_timeout_sec, 86400);
+        assert_eq!(persisted.worker_idle_timeout_sec, 2400);
+        assert_eq!(persisted.orchestrator_timeout_sec, 42);
+        assert_eq!(store.effective_worker_timeout_budget(&persisted), (Some(21600), 3000));
+        // Invalid input (including unknown top-level table names) must fall back atomically,
+        // never disable timeouts or reset unrelated settings.
+        for bad in [
+            "[worker]\nidle_timeout_sec = 0\n",
+            "[worker]\nidle_timeout_sec = -1\n",
+            "[worker]\nhard_timeout_sec = 20000\nidle_timeout_secs = 10\n",
+            "[workers]\nhard_timeout_sec = 0\n",
+            "[worker",
+        ] {
             std::fs::write(root.join("config.toml"), bad).unwrap();
-            let settings = serde_json::to_value(store.load_settings()).unwrap();
-            assert_eq!(settings["worker_hard_timeout_sec"], 86400);
-            assert_eq!(settings["worker_idle_timeout_sec"], 2400);
-            assert_eq!(settings["orchestrator_timeout_sec"], 42);
+            let loaded = store.load_settings();
+            assert_eq!(store.effective_worker_timeout_budget(&loaded), (Some(86400), 2400));
+            assert_eq!(loaded.orchestrator_timeout_sec, 42);
         }
-        std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 0\n").unwrap();
-        assert_eq!(store.load_settings().worker_timeout_budget(), (None, 2400));
+        // Unrelated setting save while config.toml sets hard=0, idle=3600 must NOT poison SQLite.
+        std::fs::write(root.join("config.toml"), "[worker]\nhard_timeout_sec = 0\nidle_timeout_sec = 3600\n").unwrap();
+        assert_eq!(store.effective_worker_timeout_budget(&store.load_settings()), (None, 3600));
+        let mut unrelated = store.load_settings();
+        unrelated.ui_theme = "dark".into();
+        unrelated.bot_name = "updated bot".into();
+        store.save_settings(&unrelated).unwrap();
         std::fs::remove_file(root.join("config.toml")).unwrap();
-        assert_eq!(store.load_settings().worker_idle_timeout_sec, 2400);
+        let after_delete = store.load_settings();
+        assert_eq!(after_delete.ui_theme, "dark");
+        assert_eq!(after_delete.bot_name, "updated bot");
+        assert_eq!(after_delete.worker_hard_timeout_sec, 86400);
+        assert_eq!(after_delete.worker_idle_timeout_sec, 2400);
+        assert_eq!(store.effective_worker_timeout_budget(&after_delete), (Some(86400), 2400));
+        // Legacy persisted idle=0 still falls back to 1800s at execution time.
+        let legacy_zero = AppSettings { worker_hard_timeout_sec: 0, worker_idle_timeout_sec: 0, ..Default::default() };
+        assert_eq!(store.effective_worker_timeout_budget(&legacy_zero), (None, 1800));
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

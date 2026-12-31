@@ -638,6 +638,7 @@ fn default_worker_hard_timeout_sec() -> u64 { 86_400 }
 fn default_worker_idle_timeout_sec() -> u64 { 1_800 }
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TimeoutFile {
     #[serde(default)]
     worker: WorkerTimeoutOverrides,
@@ -710,7 +711,7 @@ impl AppSettings {
     }
 
     /// Optional worker-only overlay next to this Store's database. Never reads
-    /// the Codex config.toml or changes the persisted settings / foreground budget.
+    /// the Codex config.toml or changes persisted settings / foreground budget.
     pub(crate) fn apply_worker_timeout_file(&mut self, path: &std::path::Path) {
         let content = match std::fs::read_to_string(path) {
             Ok(content) => content,

@@ -204,3 +204,186 @@ async fn timeout_regression_orphan_command_cleanup_preserves_completed_worker_re
     assert!(state.calls.lock().unwrap().iter().any(|(m,_)| m=="CancelCascadeInvocation"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn timeout_regression_waiting_pending_queued_block_completion_without_infinite_heartbeat() {
+    for status in [
+        "CORTEX_STEP_STATUS_WAITING",
+        "CORTEX_STEP_STATUS_PENDING",
+        "CORTEX_STEP_STATUS_QUEUED",
+    ] {
+        let root = make_temp_dir("timeout-wait-step");
+        let cid = "timeout-wait";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        *state.trajectory_steps.lock().unwrap() = json!({"steps": [
+            {"status": status}
+        ]});
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut sig = String::new();
+        let mut fresh = true;
+        let (idle, heartbeat, root_idle, cancelled) = harness.check_ls_tree_idle(
+            cid, -1, &mut sig, Duration::ZERO, &mut fresh, &TurnHooks::default()
+        ).await;
+        assert!(!idle && !heartbeat && root_idle && !cancelled, "{status} must block completion without renewing heartbeat");
+
+        // With hard_timeout_sec disabled (None), a stuck WAITING/PENDING/QUEUED step must still hit idle timeout.
+        let mut req = timeout_request(&root);
+        req.hard_timeout_sec = None;
+        let result = tokio::time::timeout(Duration::from_secs(17), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+        server.abort();
+        let err = result.unwrap_err();
+        assert!(err.is::<ReplyTimeout>(), "{status}");
+        assert!(err.to_string().contains("静默超时"), "{status}: {err}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Sanity check: explicit RUNNING / GENERATING still renew heartbeats.
+    for status in ["CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_GENERATING"] {
+        let root = make_temp_dir("timeout-exec-step");
+        let cid = "timeout-exec";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        *state.trajectory_steps.lock().unwrap() = json!({"steps": [
+            {"status": status}
+        ]});
+        let (addr, server) = spawn_mock_ls(state).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut sig = String::new();
+        let mut fresh = true;
+        let (idle, heartbeat, root_idle, cancelled) = harness.check_ls_tree_idle(
+            cid, -1, &mut sig, Duration::ZERO, &mut fresh, &TurnHooks::default()
+        ).await;
+        server.abort();
+        assert!(!idle && heartbeat && root_idle && !cancelled, "{status} must keep renewing heartbeat");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test]
+async fn timeout_regression_recover_completed_worker_rejects_unsafe_cases_and_skips_duplicate_cancel() {
+    let make_tracker = |root: &Path, cid: &str, text: &str| {
+        write_transcript_lines(root, cid, &[
+            json!({"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "content": text}),
+        ]);
+        let mut tracker = TranscriptTailTracker::new(-1);
+        let _ = tracker.poll_path(&root.join("brain").join(cid).join(".system_generated/logs/transcript.jsonl"), cid, false);
+        tracker
+    };
+
+    // 1. Active child rejects recovery without calling cancel.
+    {
+        let root = make_temp_dir("recover-active-child");
+        let cid = "recover-root";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        *state.trajectories.lock().unwrap() = json!({"trajectorySummaries": {
+            cid: {"status": "CASCADE_RUN_STATUS_IDLE"},
+            "child-1": {"status": "CASCADE_RUN_STATUS_RUNNING", "trajectoryMetadata": {"parentConversationId": cid}}
+        }});
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut tracker = make_tracker(&root, cid, "Completed summary.");
+        let outcome = harness.recover_completed_worker(cid, &mut tracker, &TurnHooks::default()).await;
+        server.abort();
+        assert!(matches!(outcome, OrphanRecovery::NotEligible { cancel_attempted: false }));
+        assert!(!state.calls.lock().unwrap().iter().any(|(m, _)| m == "CancelCascadeInvocation"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 2. Waiting phrase rejects recovery.
+    {
+        let root = make_temp_dir("recover-waiting-phrase");
+        let cid = "recover-wait";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut tracker = make_tracker(&root, cid, "Waiting for background task...");
+        let outcome = harness.recover_completed_worker(cid, &mut tracker, &TurnHooks::default()).await;
+        server.abort();
+        assert!(matches!(outcome, OrphanRecovery::NotEligible { cancel_attempted: false }));
+        assert!(!state.calls.lock().unwrap().iter().any(|(m, _)| m == "CancelCascadeInvocation"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 3. LS unavailable (503) rejects recovery.
+    {
+        let root = make_temp_dir("recover-ls-503");
+        let cid = "recover-503";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        *state.get_conv_status.lock().unwrap() = (StatusCode::SERVICE_UNAVAILABLE, json!({}));
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut tracker = make_tracker(&root, cid, "Completed summary.");
+        let outcome = harness.recover_completed_worker(cid, &mut tracker, &TurnHooks::default()).await;
+        server.abort();
+        assert!(matches!(outcome, OrphanRecovery::NotEligible { cancel_attempted: false }));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 4. Transcript signature change before cleanup rejects recovery.
+    {
+        let root = make_temp_dir("recover-sig-change");
+        let cid = "recover-sig";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut tracker = make_tracker(&root, cid, "Draft reply.");
+        write_transcript_lines(&root, cid, &[
+            json!({"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Draft reply."}),
+            json!({"step_index": 11, "type": "GENERIC", "content": "new tool output"}),
+        ]);
+        let outcome = harness.recover_completed_worker(cid, &mut tracker, &TurnHooks::default()).await;
+        server.abort();
+        assert!(matches!(outcome, OrphanRecovery::NotEligible { cancel_attempted: false }));
+        assert!(!state.calls.lock().unwrap().iter().any(|(m, _)| m == "CancelCascadeInvocation"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 5. Failed cancel marks cancel_attempted=true so outer timeout path cancels only once.
+    {
+        let root = make_temp_dir("recover-cancel-fail");
+        let cid = "recover-cf";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        *state.get_conv_status.lock().unwrap() = (StatusCode::OK, json!({
+            "state": {"runState": "RUN_STATE_IDLE"}, "notFullyIdle": true
+        }));
+        *state.trajectories.lock().unwrap() = json!({"trajectorySummaries": {
+            cid: {"status": "CASCADE_RUN_STATUS_IDLE", "notFullyIdle": true}
+        }});
+        *state.cancel_status.lock().unwrap() = Some(StatusCode::SERVICE_UNAVAILABLE);
+        *state.fully_idle_queue.lock().unwrap() = vec![(StatusCode::OK, json!({"timedOut": true}))];
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        write_transcript_lines(&root, cid, &[
+            json!({"step_index": 8, "type": "GENERIC", "content":
+                "Tool is running as a background task with task id: task-8"}),
+            json!({"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Completed summary."}),
+        ]);
+        let mut req = timeout_request(&root);
+        req.hard_timeout_sec = Some(30);
+        let result = tokio::time::timeout(Duration::from_secs(17), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+        server.abort();
+        assert!(result.unwrap_err().is::<ReplyTimeout>());
+        let cancel_count = state.calls.lock().unwrap().iter().filter(|(m, _)| m == "CancelCascadeInvocation").count();
+        assert_eq!(cancel_count, 1, "failed cancel inside recover must not be retried by outer timeout path");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 6. Cancel/steer flag set rejects recovery without cancelling inside helper.
+    {
+        let root = make_temp_dir("recover-cancelled");
+        let cid = "recover-cancel-hook";
+        let state = timeout_ls(cid, "RUN_STATE_IDLE");
+        let (addr, server) = spawn_mock_ls(state.clone()).await;
+        let harness = AntigravityHarness::with_test_config(root.clone(), None, Some((addr, "test".into())), None, None);
+        let mut tracker = make_tracker(&root, cid, "Completed summary.");
+        let hooks = TurnHooks {
+            is_cancelled: Some(Arc::new(|| true)),
+            ..Default::default()
+        };
+        let outcome = harness.recover_completed_worker(cid, &mut tracker, &hooks).await;
+        server.abort();
+        assert!(matches!(outcome, OrphanRecovery::NotEligible { cancel_attempted: false }));
+        assert!(!state.calls.lock().unwrap().iter().any(|(m, _)| m == "CancelCascadeInvocation"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

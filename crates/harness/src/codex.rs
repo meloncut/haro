@@ -679,15 +679,16 @@ impl CodexHarness {
             }
             if finished.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
                 if child.try_wait()?.is_none() {
-                    child.kill().await?;
+                    let killed = child.kill().await.is_ok();
                     #[cfg(unix)]
                     {
                         use std::os::unix::process::ExitStatusExt;
+                        let _ = killed;
                         forced = child.wait().await?.signal() == Some(libc::SIGKILL);
                     }
                     #[cfg(not(unix))]
                     {
-                        forced = true;
+                        forced = killed;
                     }
                 }
                 break;
@@ -769,7 +770,14 @@ impl CodexHarness {
                         }
                         if !private {
                             match ev_type {
-                                "turn.failed" | "error" => failed = true,
+                                "turn.failed" => failed = true,
+                                // Mid-stream `error` events can be transient retries; only fail
+                                // `finished` runs if an error arrives after `turn.completed`.
+                                "error" => {
+                                    if finished.is_some() {
+                                        failed = true;
+                                    }
+                                }
                                 "turn.completed" if !failed && !last_message.is_empty()
                                     && ev["error"].is_null()
                                     && ev["status"].as_str().is_none_or(|s| matches!(s, "completed" | "success")) => {
@@ -855,8 +863,15 @@ impl CodexHarness {
         let exit_code = wait_status.as_ref().ok().and_then(|s| s.code());
         let combined_err = combine_error_detail(stream_error.as_deref(), &stderr_tail);
 
-        if !private && failed && finished.is_some() {
-            bail!("Codex 完成信号后收到执行错误，结果未确认成功：{}", clip_error_detail(&combined_err, 300));
+        if !private && failed {
+            if finished.is_some() {
+                bail!("Codex 完成信号后收到执行错误，结果未确认成功：{}", clip_error_detail(&combined_err, 300));
+            }
+            let detail = clip_error_detail(&combined_err, 300);
+            if detail.is_empty() {
+                bail!("Codex 执行失败（退出码 {exit_code:?}）");
+            }
+            bail!("Codex 执行失败（退出码 {exit_code:?}）：{detail}");
         }
 
         if (exit_failed && !forced) || (stream_error.is_some() && last_message.is_empty()) {
@@ -1193,7 +1208,7 @@ mod tests {
     async fn timeout_stream_recovers_boundary_result_and_completed_lingering_process() {
         let mut harness = CodexHarness::new();
         harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
-        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat"] {
+        for scenario in ["fixture-grace", "fixture-linger", "fixture-heartbeat", "fixture-transient-error"] {
             let mut req = sample_req(TurnRole::Worker, vec![]);
             req.prompt = scenario.into();
             req.workspace_path = std::env::temp_dir();
@@ -1201,6 +1216,26 @@ mod tests {
             req.idle_timeout_sec = Some(1);
             let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
             assert_eq!(result.unwrap().reply_text, "fixture complete", "{scenario}");
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_stream_rejects_terminal_errors_and_post_complete_events() {
+        let mut harness = CodexHarness::new();
+        harness.binary_override = Some(crate::timeout::test_support::fixture_binary().to_path_buf());
+        for scenario in [
+            "fixture-only-error",
+            "fixture-turn-failed",
+            "fixture-error-after-complete",
+            "fixture-item-after-complete",
+        ] {
+            let mut req = sample_req(TurnRole::Worker, vec![]);
+            req.prompt = scenario.into();
+            req.workspace_path = std::env::temp_dir();
+            req.hard_timeout_sec = Some(10);
+            req.idle_timeout_sec = Some(2);
+            let result = tokio::time::timeout(Duration::from_secs(8), harness.run_turn(req, TurnHooks::default())).await.unwrap();
+            assert!(result.is_err(), "{scenario} should fail");
         }
     }
 

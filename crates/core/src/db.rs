@@ -881,10 +881,17 @@ impl Store {
             }
         }
         drop(conn);
-        if let Some(parent) = self.db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            settings.apply_worker_timeout_file(&parent.join("config.toml"));
-        }
         settings
+    }
+
+    /// Compute the effective worker timeout budget by overlaying optional
+    /// `<db_dir>/config.toml` on an in-memory clone without mutating persisted settings.
+    pub fn effective_worker_timeout_budget(&self, settings: &AppSettings) -> (Option<u64>, u64) {
+        let mut effective = settings.clone();
+        if let Some(parent) = self.db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            effective.apply_worker_timeout_file(&parent.join("config.toml"));
+        }
+        effective.worker_timeout_budget()
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {

@@ -23,11 +23,32 @@ fn main() {
             sleep(Duration::from_millis(300));
         }
     }
+    if scenario == "fixture-only-error" {
+        emit(r#"{"type":"error","message":"fatal stream error"}"#);
+        return;
+    }
+    if scenario == "fixture-turn-failed" && codex {
+        emit(r#"{"type":"turn.failed","error":{"message":"turn crashed"}}"#);
+        emit(r#"{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"should not win"}}"#);
+        emit(r#"{"type":"turn.completed"}"#);
+        return;
+    }
+    if scenario == "fixture-transient-error" {
+        emit(r#"{"type":"error","message":"transient reconnect"}"#);
+    }
     if codex {
         emit(r#"{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"fixture complete"}}"#);
         emit(r#"{"type":"turn.completed"}"#);
     } else {
         emit(r#"{"type":"result","is_error":false,"result":"fixture complete"}"#);
     }
-    if scenario == "fixture-linger" { sleep(Duration::from_secs(30)); }
+    if scenario == "fixture-error-after-complete" {
+        emit(r#"{"type":"error","message":"late failure after complete"}"#);
+        return;
+    }
+    if scenario == "fixture-item-after-complete" && codex {
+        emit(r#"{"type":"item.started","item":{"type":"command_execution"}}"#);
+        return;
+    }
+    if scenario == "fixture-linger" || scenario == "fixture-transient-error" { sleep(Duration::from_secs(30)); }
 }
